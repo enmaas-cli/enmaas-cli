@@ -53,7 +53,8 @@ cd enmaas-cli
 
 The installer sets up the command, the gateway URL, the skill and the guard for
 whichever of Claude Code and Codex it finds. Put your key in `~/.secrets/enmaas`
-and run `enmaas models`. The [install guide](INSTALL.md) has every step.
+and run `enmaas doctor`, which checks the setup and says what to fix. The
+[install guide](INSTALL.md) has every step.
 
 From a Claude Code plugin marketplace that lists this repository:
 

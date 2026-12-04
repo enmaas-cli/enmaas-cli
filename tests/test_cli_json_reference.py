@@ -304,3 +304,16 @@ def test_the_hint_table_matches_the_field_a_hint_adds(
     obj = json.loads(capsys.readouterr().out)
     documented = _documented("### The `ask` object") | _documented("### A hint")
     assert documented == _paths(obj)
+
+
+def test_the_doctor_table_matches_the_doctor_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("ENMAAS_KEY", raising=False)
+    # Nothing is set up, so the report holds a failed check with a fix.
+    assert main(["doctor", "--json"]) == 1
+    obj = json.loads(capsys.readouterr().out)
+    assert any(check["fix"] for check in obj["checks"])
+    assert _documented("### The `doctor` object") == _paths(obj)

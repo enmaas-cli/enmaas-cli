@@ -74,7 +74,9 @@ only to the user. Use directory mode 700 and file mode 600. Do not truncate an
 existing file. Ask the user to paste their key in their editor and never in the
 chat. The file should contain only the token, without quotes or whitespace.
 
-Once the user has saved it, run `enmaas models`. This checks authentication and
+Once the user has saved it, run `enmaas doctor`. It checks the whole setup,
+changes nothing, and gives a fix for each problem: follow them from the top.
+Then run `enmaas models`. This checks authentication and
 lists models without a generation request. Do not print the key or include it in
 diagnostic output. A failed listing is a connection or credential problem; it is
 no evidence about whether a model request would succeed.
