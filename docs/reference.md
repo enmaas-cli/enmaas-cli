@@ -5,6 +5,46 @@ Every command, flag and configuration key. For installation read
 
 ## Commands
 
+### Check a setup
+
+```bash
+enmaas doctor
+```
+
+Checks the setup end to end and says what to fix. It changes nothing, and it
+makes no model call: the only request is for the gateway's list of models.
+
+| Check | What it looks at |
+|---|---|
+| `command` | The enmaas and Python versions |
+| `config` | That the config file can be read, and whether it holds a key enmaas ignores |
+| `gateway` | That a gateway URL is set and valid, and where it comes from |
+| `key` | That a key is found, and where. The key is never printed |
+| `catalog` | That the gateway answers and accepts the key |
+| `default model` | That the gateway has the default model, and that enmaas can tell its dialect |
+| `role NAME` | For each role: that the gateway has its models, and whether any may be used without `--allow-paid` |
+| `state` | That the state directory can be written |
+| `Claude Code`, `Codex` | For each assistant that is installed: that the skill and the output guard are there |
+| `ripgrep` | That `rg` is on `PATH`, which the guard uses to tell which files a search skips |
+
+Each line starts with `ok`, `warn`, `FAIL` or `--` for a check that did not
+apply. A line that is not `ok` is followed by a `fix:` line where there is one
+clear fix. A check that depends on a failed one is not attempted: with no key,
+the gateway is not asked.
+
+The command exits 1 when any check failed and 0 otherwise. A warning does not
+fail it. Unlike every other command, it does not stop on a config file that
+cannot be read: it reports why. `--json` prints the report as one object,
+described in [The `doctor` object](#the-doctor-object). `--timeout SECONDS`
+bounds each request to the gateway and defaults to 15.
+
+A gateway that serves only one API shape refuses the probe for the other. Doctor
+asks for both catalogs, then for each alone, and one answer is enough.
+
+For an assistant, `warn` means the installer did not put the skill or the guard
+in that assistant's directory. A plugin can supply both, and doctor cannot see
+that, so the line is a warning and not a failure.
+
 ### List models
 
 ```bash
@@ -688,6 +728,21 @@ catalog, an interrupt before the result, or an error inside enmaas.
 |---|---|---|
 | `status` | string | `error` |
 | `error` | string | What went wrong |
+
+### The `doctor` object
+
+`doctor --json` prints one object.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | `fail` when any check failed, otherwise `ok` |
+| `problems` | integer | How many checks failed |
+| `warnings` | integer | How many checks gave a warning |
+| `checks` | list | Every check, in the order the text report lists them |
+| `checks[].name` | string | The check, as in the first column of the text report |
+| `checks[].status` | string | `ok`, `warn`, `fail`, or `skip` for a check that did not apply |
+| `checks[].detail` | string | What was found |
+| `checks[].fix` | string or null | What to do about it, when there is one clear fix |
 
 ### The `models` list
 

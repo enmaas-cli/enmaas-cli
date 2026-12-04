@@ -34,6 +34,8 @@ from .dialect import (
     has_known_dialect,
     resolve_dialect,
 )
+from .doctor import Facts, format_report, report_json, run_checks
+from .doctor import exit_code as doctor_exit_code
 from .errors import BadReplyError, CallError, ExitCode, where
 from .hints import failure_class, hint, shared_class
 from .outcomes import format_routes_observed, load_outcomes, routes_observed_json
@@ -266,6 +268,7 @@ _HELP_SCHEMA_NAME = "the name sent with the schema. Default: StructuredOutput"
 
 _EPILOG = """\
 first steps:
+  enmaas doctor                    check your setup and say what to fix
   enmaas models                    list the models your gateway has
   echo "Say OK." | enmaas ask      one answer, written to a file
   enmaas routes                    the roles, their models and how they have done
@@ -496,6 +499,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=positive_int,
         metavar="DAYS",
         help="count only the outcomes of the last N days",
+    )
+
+    doctor = sub.add_parser(
+        "doctor", help="check this setup end to end and say what to fix; changes nothing"
+    )
+    doctor.add_argument("--json", action="store_true", help="print the report as JSON")
+    doctor.add_argument(
+        "--timeout",
+        type=positive_float,
+        default=15.0,
+        metavar="SECONDS",
+        help="give up on the gateway after this long. Default: 15",
     )
 
     inspect = sub.add_parser("inspect", help="print a bounded prefix of one file")
@@ -841,6 +856,98 @@ GATEWAY_COMMANDS = frozenset({"models", "ask", "map"})
 SPENDING_COMMANDS = frozenset({"ask", "map"})
 
 
+def _nearest_existing(path: Path) -> Path:
+    """The path, or the closest directory above it that exists."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return path
+
+
+async def _doctor_catalog(
+    base_url: str, key: str, timeout: float
+) -> tuple[frozenset[str] | None, str | None]:
+    """The gateway's model ids, or why they could not be listed.
+
+    A gateway that serves one API shape refuses the probe for the other, so
+    after asking for both, each is asked for alone. One that answers is
+    enough to know the gateway is there and the key is good.
+    """
+    error: str | None = None
+    dialects: tuple[Dialect | Literal["both"], ...] = ("both", "openai", "anthropic")
+    async with make_client(base_url) as client:
+        for dialect in dialects:
+            try:
+                rows = await run_models(
+                    client=client, base_url=base_url, key=key, dialect=dialect, timeout=timeout
+                )
+            except (httpx.HTTPError, CallError) as exc:
+                if error is None:
+                    error = _error_text(_models_error(exc, base_url), key)
+                continue
+            return frozenset(row["id"] for row in rows), None
+    return None, error
+
+
+def _doctor_facts(args: argparse.Namespace) -> Facts:
+    """Read everything doctor reports on, without changing or sending anything."""
+    config_path = args.config or default_config_path()
+    state = state_root()
+    writable = os.access(_nearest_existing(state), os.W_OK | os.X_OK)
+    facts = Facts(
+        version=package_version(),
+        python=".".join(str(part) for part in sys.version_info[:3]),
+        config_path=config_path,
+        state_dir=state,
+        state_writable=writable,
+    )
+    try:
+        config = load_config(config_path)
+    except ConfigError as exc:
+        facts.config_error = str(exc)
+        config = Config()
+    else:
+        facts.config = config
+        with contextlib.suppress(RouteError, OSError, ValueError):
+            facts.routes = effective_routes(config.routes)
+    try:
+        facts.gateway = resolve_base_url(config.base_url, os.environ, config_path)
+    except ValueError as exc:
+        facts.gateway_error = str(exc)
+    else:
+        from_env = bool(os.environ.get(gateway.BASE_URL_ENV, "").strip())
+        facts.gateway_source = f"${gateway.BASE_URL_ENV}" if from_env else "the config file"
+    return facts
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    """`enmaas doctor`: check the setup and say what to fix. Changes nothing."""
+    facts = _doctor_facts(args)
+    key = ""
+    try:
+        found = resolve_key(
+            key_file=args.key_file,
+            env=dict(os.environ),
+            home=Path.home(),
+            config_key_file=(facts.config.key_file if facts.config is not None else None) or None,
+        )
+    except AuthError as exc:
+        facts.key_error = str(exc)
+    else:
+        key = found.value
+        facts.key_source = found.source
+        facts.key_warning = found.warning
+    if facts.gateway is not None and key:
+        facts.catalog, facts.catalog_error = asyncio.run(
+            _doctor_catalog(facts.gateway, key, args.timeout)
+        )
+    checks = run_checks(facts)
+    if args.json:
+        print(json.dumps(report_json(checks), indent=2))
+    else:
+        print(format_report(checks))
+    return doctor_exit_code(checks)
+
+
 def _local(args: argparse.Namespace) -> int:
     try:
         return LOCAL_COMMANDS[args.command](args)
@@ -987,6 +1094,10 @@ def main(argv: list[str] | None = None, *, process: bool = False) -> int:
         make_state_dir_private(state_root())
     if args.command in LOCAL_COMMANDS:
         return _local(args)
+    if args.command == "doctor":
+        # Before the config is loaded: doctor reports a config that cannot
+        # be read, where every other command stops on it.
+        return _doctor(args)
     config_path = args.config or default_config_path()
     config = _load_config(args, config_path)
     if config is None:

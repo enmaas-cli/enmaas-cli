@@ -148,6 +148,8 @@ def test_shell_segments_cd_globs_and_default_search(files: tuple[Path, Path]) ->
         "enmaas usage",
         "enmaas routes",
         "enmaas routes --json",
+        "enmaas doctor",
+        "enmaas doctor --json",
         "enmaas record --response-file nested/answer.md",
     ],
 )

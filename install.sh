@@ -865,4 +865,4 @@ if [[ $DO_CLI -eq 1 ]]; then
   report_path
 fi
 say ""
-say "Check it works:  enmaas models"
+say "Check it works:  enmaas doctor"

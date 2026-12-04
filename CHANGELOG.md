@@ -32,6 +32,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
   sends a request to adds one row: the role, the model, its place in the
   ladder, and how it ended. A `map` row also holds the counts of the items the
   model was sent. The usage ledger keeps its format, with one row per model.
+- `enmaas doctor` checks a setup end to end and says what to fix: the config
+  file, the gateway URL, the key, whether the gateway accepts the key and has
+  the default model and each role's models, the state directory, and whether
+  each assistant has the skill and the guard. It changes nothing and makes no
+  model call. It exits 1 when a check failed. `--json` prints the report as
+  one object. The installer's last line now points at it.
 - `enmaas routes` shows what the outcomes log holds for each role: per model,
   how many answers it was asked for, how many passed their checks, and the
   failed ones by the name of the failure. `--since DAYS` counts only the last N

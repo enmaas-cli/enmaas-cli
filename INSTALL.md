@@ -103,11 +103,28 @@ session then finds it without any setup.
 
 ## 4. Check that it works
 
-List the model catalog. This authenticates and makes no model call.
-
 ```bash
-enmaas models
+enmaas doctor
 ```
+
+It checks the whole setup and changes nothing: the config file, the gateway
+URL, the key, whether the gateway accepts the key, whether the gateway has the
+default model and each role's models, and whether each assistant has the skill
+and the guard. Each problem comes with its fix:
+
+```
+enmaas doctor
+  ok    command           enmaas 0.9.0, Python 3.12.3
+  ok    config            ~/.config/enmaas/config.toml
+  ok    gateway           https://GATEWAY-HOST (from the config file)
+  FAIL  key               no EnMaaS key found: pass --key-file, set $ENMAAS_KEY, or create /home/you/.secrets/enmaas
+                          fix: Put the key your organization gave you in that file, on one line, readable only by you (chmod 600).
+  --    catalog           not asked for: fix the gateway URL and the key first
+```
+
+It asks the gateway for its list of models and makes no model call. Fix what it
+reports from the top, and run it again until it reports no problem. A `warn`
+line is worth reading and does not stop you.
 
 Then make one small call:
 
@@ -239,5 +256,6 @@ they are. Delete
 | `the usage ledger ... could not be read: ... is not a regular file` (exit 3) | A `[budget]` is configured and `usage.jsonl` in the state directory is a symbolic link, a FIFO or anything else that is not a regular file. enmaas never reads or writes through such a path. No request was sent. | Remove the link or FIFO. To keep the rows of a ledger that was a link, move its target to the ledger path as a regular file. |
 | `exhausted max_tokens (... output tokens, stop=...) during reasoning` | The model spent its output budget thinking. | Add `--thinking off`, or shorten the prompt. On the hosted free models, raising `--max-tokens` was measured to make no difference. |
 
-If none of these match, open an issue in this repository with the full command and
+Run `enmaas doctor` first: it finds most of the setup problems in this table in
+one pass. If none of these match, open an issue in this repository with the full command and
 the full output. Do not include your key.
