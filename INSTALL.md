@@ -9,7 +9,11 @@ You need:
 
 - Python 3.11 or newer on your `PATH` as `python3`. Check with `python3 --version`.
 - `git`.
-- `uv` or `pipx` to install the CLI. If you have neither, `python3 -m pip install --user uv` is the quickest way to get `uv`. Make sure `~/.local/bin` is on your `PATH` afterwards.
+- Nothing else, as a rule. The installer uses `uv` or `pipx` when you have one.
+  When you have neither, it makes the command its own Python environment. On
+  Debian and Ubuntu that needs one package first, because their Python comes
+  without the part that makes environments: `sudo apt install python3-venv`.
+  The installer tells you if it is missing.
 - The gateway URL and an API key. Your organization gives you both. The gateway
   is an endpoint that serves the OpenAI or Anthropic API shape under `/v1`, such
   as EnMaaS. Steps 1, 2 and 5 work
@@ -42,7 +46,11 @@ out too.
 
 It does five things and prints each one:
 
-1. Installs the `enmaas` command with `uv tool install` (or `pipx`).
+1. Installs the `enmaas` command with `uv tool install` (or `pipx`). With
+   neither, it makes a Python environment at `~/.local/share/enmaas/venv`,
+   installs the command into it, and links `~/.local/bin/enmaas` to it. It checks
+   this first, so a machine that cannot install the command learns so before
+   anything is written or asked.
 2. Writes the gateway URL as `base_url` in `~/.config/enmaas/config.toml`, keeping anything else already in that file.
 3. Copies the agent skill into `~/.claude/skills/enmaas/` and `~/.codex/skills/enmaas/`, for each host directory that exists. The skill is what teaches the assistant when to delegate and how to handle the results.
 4. Installs the output guard, a small `PreToolUse` hook, and registers it in `~/.claude/settings.json` and `~/.codex/config.toml`. The guard denies the ordinary file reads an assistant makes on a full answer file, so the answer stays out of its context unless you allow it. It protects against accidental reads; it is not a sandbox. Step 6 shows what that looks like.
@@ -180,6 +188,8 @@ version. If the run stops partway, fix what it reports and run it again.
 ```
 
 This removes the command, both skill copies, the guard and its two registrations.
+A command the installer put in its own environment is removed with that
+environment and its link.
 The `PreToolUse` list in `settings.json` keeps any other hooks you had, except a
 hook whose command contains the text `enmaas/guard/hooks/pre-tool-use.py`. That
 hook is removed too, even if you wrote it yourself, and `--dry-run` does not
@@ -193,7 +203,9 @@ they are. Delete
 | What you see | What it means | What to do |
 |---|---|---|
 | `The guard runs under the python3 on PATH, which is Python 3.9...` | The guard runs under whatever `python3` your shell finds, and that one is too old. | Put Python 3.11 or newer first on your `PATH`, or run `./install.sh --no-hook` to go without the guard. |
-| `neither uv nor pipx found` | Nothing can install the command. | `python3 -m pip install --user uv`, then rerun. |
+| `Nothing here can install the enmaas command` | There is no `uv`, no `pipx`, and this `python3` cannot make an environment or is older than 3.11. Nothing was changed. | Do one of the things the message lists, then rerun. The quickest is `curl -LsSf https://astral.sh/uv/install.sh \| sh`, which needs no Python packages. On Debian and Ubuntu, `sudo apt install python3-venv` also works. |
+| `~/.local/bin/enmaas exists and this installer did not create it` | With no `uv` or `pipx`, the installer links the command there, and something else already is. | Remove that file if you do not need it, or install `uv` or `pipx`, then rerun. |
+| `The enmaas command is installed, but your shell will not find it yet` | `~/.local/bin` is not on your `PATH`. | Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` and open a new shell. |
 | `Claude Code: not installed here, skipping` or the same for Codex | That host's configuration directory does not exist yet. | Start the host once, then run `./install.sh` again. |
 | `enmaas: command not found` | `~/.local/bin` is not on your `PATH`. | Add it to your shell profile, or run `uv tool update-shell` and open a new shell. |
 | `no EnMaaS key found` or `key file does not exist` | Step 3 is missing. | Create the key file at the path the message names, as shown in step 3. |

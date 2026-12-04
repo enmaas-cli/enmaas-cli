@@ -7,11 +7,15 @@ key and to answer host trust prompts. Do not send them through a manual build.
 ## Check prerequisites first
 
 Check, in this order, before running anything else: `python3 --version` is 3.11
-or newer; `git` is on `PATH`; `uv` or `pipx` is on `PATH` (if neither is, run
-`python3 -m pip install --user uv` and make sure `~/.local/bin` is on `PATH`);
-the host's configuration directory exists (`~/.claude` or `~/.codex`, or the
+or newer; `git` is on `PATH`; the host's configuration directory exists (`~/.claude` or `~/.codex`, or the
 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` override), because the installer skips a host
 whose directory is absent.
+
+The installer needs no `uv` or `pipx`: with neither, it makes the command its
+own Python environment. If it stops with `Nothing here can install the enmaas
+command`, it has changed nothing, and the message lists what to install. Show
+the user that list and let them choose: each option installs software on their
+machine, and one needs `sudo`.
 
 ## Install or update the CLI, skill and guard
 
