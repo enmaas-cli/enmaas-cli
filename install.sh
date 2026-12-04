@@ -40,6 +40,11 @@ DATA_DIR="${XDG_DATA_HOME:-}"
 GUARD_PARENT="$DATA_DIR/enmaas"
 GUARD_DIR="$GUARD_PARENT/guard"
 GUARD_SCRIPT="$GUARD_DIR/hooks/pre-tool-use.py"
+# Where the CLI goes when neither uv nor pipx is here to install it: its own
+# environment, and a link to its command in the usual place for user commands.
+VENV_DIR="$GUARD_PARENT/venv"
+BIN_DIR="$HOME/.local/bin"
+BIN_LINK="$BIN_DIR/enmaas"
 CONFIG_FILE="$HOME/.config/enmaas/config.toml"
 DEFAULT_KEY="$HOME/.secrets/enmaas"
 
@@ -272,6 +277,116 @@ need_config_python() {
 Install Python 3.11 or newer, or set base_url in that file by hand."
 }
 
+# --- How the command gets installed -------------------------------------------
+#
+# uv and pipx each keep a tool in its own environment, so either one is used
+# when it is here. A machine with neither still has Python, so the installer
+# makes the environment itself with the venv module. A copy that was installed
+# that way stays that way on a later run, so there is never a second copy.
+
+# True when this Python can make an environment with pip in it. Debian and
+# Ubuntu leave that part of Python out until python3-venv is installed.
+can_make_venv() {
+  python3 -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 11))' >/dev/null 2>&1
+}
+
+# True when the link is ours: a link into the environment this script makes.
+link_is_ours() {
+  [[ -L "$BIN_LINK" && "$(readlink "$BIN_LINK")" == "$VENV_DIR/bin/enmaas" ]]
+}
+
+# Set CLI_METHOD to uv, pipx, venv or none.
+choose_cli_method() {
+  if [[ -x "$VENV_DIR/bin/python" ]]; then
+    CLI_METHOD=venv
+  elif command -v uv >/dev/null 2>&1; then
+    CLI_METHOD=uv
+  elif command -v pipx >/dev/null 2>&1; then
+    CLI_METHOD=pipx
+  elif command -v python3 >/dev/null 2>&1 && can_make_venv; then
+    CLI_METHOD=venv
+  else
+    CLI_METHOD=none
+  fi
+}
+
+# Say how to get something that can install the command, for this machine.
+no_installer_help() {
+  local version
+  version="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+  say "Nothing here can install the enmaas command: there is no uv and no pipx,"
+  if [[ -z "$version" ]]; then
+    say "and python3 is not on PATH."
+  elif ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+    say "and python3 is Python $version. enmaas needs Python 3.11 or newer."
+  else
+    say "and this Python $version cannot make an environment (it has no venv or no ensurepip)."
+  fi
+  say ""
+  say "Do one of these, then run this again:"
+  say ""
+  say "  Install uv. It needs no Python packages and brings its own Python:"
+  say "    curl -LsSf https://astral.sh/uv/install.sh | sh"
+  say "  then open a new shell, or run:  export PATH=\"\$HOME/.local/bin:\$PATH\""
+  say ""
+  if command -v apt-get >/dev/null 2>&1; then
+    say "  Or add the missing part of Python:  sudo apt install python3-venv"
+    say "  Or install pipx:                    sudo apt install pipx"
+  elif command -v dnf >/dev/null 2>&1; then
+    say "  Or install pipx:  sudo dnf install pipx"
+  elif command -v brew >/dev/null 2>&1; then
+    say "  Or install pipx:  brew install pipx"
+  else
+    say "  Or install pipx with your package manager."
+  fi
+}
+
+# Stop before anything changes when the command cannot be installed, or when
+# the place its link goes holds something this script did not put there.
+check_cli_method() {
+  choose_cli_method
+  if [[ "$CLI_METHOD" == none ]]; then
+    no_installer_help >&2
+    exit 1
+  fi
+  if [[ "$CLI_METHOD" == venv ]] && [[ -e "$BIN_LINK" || -L "$BIN_LINK" ]] && ! link_is_ours; then
+    die "$BIN_LINK exists and this installer did not create it.
+Remove it, or install uv or pipx, then run this again."
+  fi
+}
+
+# Install the CLI into its own environment and link its command into BIN_DIR.
+install_cli_venv() {
+  if [[ $DRY_RUN -eq 1 ]]; then
+    say "  would make a Python environment at $VENV_DIR and install enmaas into it,"
+    say "  then link $BIN_LINK to its command"
+    return 0
+  fi
+  if [[ -x "$VENV_DIR/bin/python" ]]; then
+    say "  reinstalling into the command's own environment at $VENV_DIR"
+  else
+    say "  no uv or pipx here, so the command gets its own environment at $VENV_DIR"
+  fi
+  mkdir -p "$GUARD_PARENT" "$BIN_DIR" || die "Cannot create $GUARD_PARENT or $BIN_DIR."
+  python3 -m venv --clear "$VENV_DIR" || die "Could not make a Python environment at $VENV_DIR."
+  "$VENV_DIR/bin/python" -m pip install --quiet --disable-pip-version-check "$HERE" \
+    || die "Could not install enmaas into $VENV_DIR. The error is above.
+It needs network access to download its packages. Fix the problem, then run this again."
+  ln -sfn "$VENV_DIR/bin/enmaas" "$BIN_LINK" || die "Could not link $BIN_LINK."
+}
+
+# Say so when the installed command will not be found by name.
+report_path() {
+  [[ $DRY_RUN -eq 0 ]] || return 0
+  if ! command -v enmaas >/dev/null 2>&1; then
+    say ""
+    say "The enmaas command is installed, but your shell will not find it yet:"
+    say "$BIN_DIR is not on your PATH."
+    say "Add this line to ~/.bashrc or ~/.zshrc, then open a new shell:"
+    say "  export PATH=\"\$HOME/.local/bin:\$PATH\""
+  fi
+}
+
 # Read base_url and key_file from config.toml into CONFIG_URL and
 # CONFIG_KEY_FILE. A file that cannot be read stops the run when the CLI or a
 # config option is part of it. Otherwise it only means no key_file is known.
@@ -395,11 +510,28 @@ remove_cli_with() {
   CLI_CONFIRMED=1
 }
 
+# Remove the copy this installer made in its own environment, and its link.
+remove_cli_venv() {
+  [[ -d "$VENV_DIR" ]] || link_is_ours || return 0
+  if [[ $DRY_RUN -eq 1 ]]; then
+    say "  would remove $VENV_DIR and the link $BIN_LINK"
+    return 0
+  fi
+  if link_is_ours; then
+    rm -f "$BIN_LINK" || die "Could not remove $BIN_LINK."
+  fi
+  rm -rf "$VENV_DIR" || die "Could not remove $VENV_DIR."
+  say "  removed the environment at $VENV_DIR and its link"
+  CLI_REMOVED=1
+  CLI_CONFIRMED=1
+}
+
 remove_cli() {
   local failed=0
   CLI_REMOVED=0
   CLI_CONFIRMED=0
   CLI_UNCHECKED=""
+  remove_cli_venv
   if command -v uv >/dev/null 2>&1; then
     remove_cli_with uv uv tool list || failed=1
   fi
@@ -417,7 +549,7 @@ Fix the problem shown above, then run this again."
     say "  note: $CLI_UNCHECKED could not be checked, so enmaas-cli may still be installed through it."
   fi
   if [[ $DRY_RUN -eq 0 && $CLI_REMOVED -eq 0 && -z "$CLI_UNCHECKED" ]]; then
-    say "  no enmaas-cli install found through uv or pipx"
+    say "  no enmaas-cli install found through uv, pipx or this installer's own environment"
   fi
 }
 
@@ -452,6 +584,9 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if [[ $DO_CLI -eq 1 ]]; then
     say "Removing the enmaas CLI"
     remove_cli
+    if [[ $DRY_RUN -eq 0 && -d "$GUARD_PARENT" ]]; then
+      rmdir "$GUARD_PARENT" 2>/dev/null || true
+    fi
   fi
   say ""
   say "Your key at ~/.secrets/enmaas, if any, is left in place."
@@ -460,6 +595,13 @@ if [[ $UNINSTALL -eq 1 ]]; then
 fi
 
 # --- Preflight ---------------------------------------------------------------
+
+# First, because nothing else is worth doing when the command cannot be
+# installed, and a new user should learn that before being asked anything.
+CLI_METHOD=""
+if [[ $DO_CLI -eq 1 ]]; then
+  check_cli_method
+fi
 
 if [[ $DO_HOOK -eq 1 ]]; then
   require_python
@@ -571,17 +713,11 @@ fi
 
 if [[ $DO_CLI -eq 1 ]]; then
   say "Installing the enmaas CLI"
-  if command -v uv >/dev/null 2>&1; then
-    run uv tool install --force "$HERE"
-  elif command -v pipx >/dev/null 2>&1; then
-    run pipx install --force "$HERE"
-  else
-    say "  neither uv nor pipx found."
-    say "  Install one of them and run this again. Or install the CLI alone by hand:"
-    say "    python3 -m venv .venv && . .venv/bin/activate && pip install '$HERE'"
-    say "  then run ./install.sh --skill-only for the skill and the guard."
-    exit 1
-  fi
+  case "$CLI_METHOD" in
+    uv)   run uv tool install --force "$HERE" ;;
+    pipx) run pipx install --force "$HERE" ;;
+    venv) install_cli_venv ;;
+  esac
   say "  done"
 fi
 
@@ -725,5 +861,8 @@ if [[ -n "${ENMAAS_KEY:-}" ]]; then
   say "\$ENMAAS_KEY is set. The CLI uses it before any key file."
 fi
 report_key_file "$KEY_FILE"
+if [[ $DO_CLI -eq 1 ]]; then
+  report_path
+fi
 say ""
 say "Check it works:  enmaas models"

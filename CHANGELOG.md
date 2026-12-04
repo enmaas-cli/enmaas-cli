@@ -45,6 +45,25 @@ and versions follow [Semantic Versioning](https://semver.org/).
   `MissingTextError` as the `error_kind` of an `ask`, and under `--role` also
   `TruncatedAnswerError` and `EmptyAnswerError`.
 
+### Fixed
+
+- The installer no longer needs `uv` or `pipx`. On a machine with neither, it
+  makes the command its own Python environment at
+  `~/.local/share/enmaas/venv` and links `~/.local/bin/enmaas` to it, and
+  `--uninstall` removes both. Before, the installer stopped, and the fix the
+  install guide gave, `python3 -m pip install --user uv`, failed on a stock
+  Ubuntu 24.04 and Fedora 43, which ship no `pip`. A new user could not get
+  past the first step.
+- The installer checks that it can install the command before it does anything
+  else. Before, it checked after it had made its data directory, and a run that
+  stopped there had not saved the `--gateway` URL, so the next run without the
+  flag stopped again for a different reason. When nothing can install the
+  command, the message now says why and lists what to install for this
+  machine, and nothing has been changed.
+- The installer says so when the command it installed is not on `PATH`, and
+  gives the line to add. Before, the first sign was `enmaas: command not
+  found`.
+
 ### Changed
 
 - A config file with a malformed `[routes]` table is now an error for every

@@ -1249,6 +1249,111 @@ else
     holds_exactly "$fx/home/.config/enmaas/config.toml" 'base_url = "https://prompted.example.test"'
 fi
 
+# --- A machine with neither uv nor pipx --------------------------------------
+#
+# The installer makes the command its own environment with the venv module.
+# When this Python cannot do that either, it stops before anything changes
+# and says what to install.
+
+# A PATH like the current one with no uv and no pipx on it. A directory that
+# holds one of them is replaced by a directory of links to everything else in
+# it, so the tools that live beside uv in /usr/bin are still found.
+BARE="$TMP/bare"
+mkdir -p "$BARE"
+bare_path=""
+bare_count=0
+IFS=: read -ra path_parts <<<"$PATH"
+for dir in "${path_parts[@]}"; do
+  [[ -n "$dir" && -d "$dir" ]] || continue
+  if [[ -e "$dir/uv" || -e "$dir/pipx" ]]; then
+    bare_count=$((bare_count + 1))
+    mirror="$BARE/mirror-$bare_count"
+    mkdir -p "$mirror"
+    for entry in "$dir"/*; do
+      case "$(basename "$entry")" in
+        uv|uvx|pipx) ;;
+        *) ln -s "$entry" "$mirror/" 2>/dev/null || true ;;
+      esac
+    done
+    dir="$mirror"
+  fi
+  bare_path="${bare_path:+$bare_path:}$dir"
+done
+# shellcheck disable=SC2016 # the inner shell expands $1
+check "the bare PATH has no uv and no pipx, and still has python3" \
+  bash -c 'PATH="$1"; ! command -v uv >/dev/null && ! command -v pipx >/dev/null && command -v python3 >/dev/null' \
+  _ "$bare_path"
+
+# A python3 that cannot import ensurepip, as on Debian without python3-venv.
+NO_VENV="$TMP/no-venv"
+mkdir -p "$NO_VENV"
+# shellcheck disable=SC2016 # the shim expands these itself
+printf '%s\n' '#!/bin/sh' \
+  'case "$*" in *ensurepip*) exit 1 ;; esac' \
+  "exec '$REAL_PYTHON' \"\$@\"" >"$NO_VENV/python3"
+chmod +x "$NO_VENV/python3"
+
+fx="$FIXTURES/no-installer"
+mkdir -p "$fx/home"
+FX_HOME="$fx/home" FX_PATH_ONLY="$NO_VENV:$bare_path" fx_run no-installer 1 --cli-only \
+  --gateway https://gw.example.test
+check "no installer: the message says nothing can install the command" \
+  log_says "Nothing here can install the enmaas command"
+check "no installer: the message says how to get uv" \
+  log_says "curl -LsSf https://astral.sh/uv/install.sh | sh"
+check "no installer: it stopped before writing the config" test ! -e "$fx/home/.config"
+check "no installer: it stopped before making a data directory" test ! -e "$fx/data"
+
+# With a Python that can make an environment, the command is installed there.
+fx="$FIXTURES/own-env"
+mkdir -p "$fx/home"
+if "$REAL_PYTHON" -c 'import sys, venv, ensurepip; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+  FX_HOME="$fx/home" FX_PATH_ONLY="$bare_path" fx_run own-env 0 --cli-only \
+    --gateway https://gw.example.test
+  check "own environment: the run says where the environment is" \
+    log_says "so the command gets its own environment at $fx/data/enmaas/venv"
+  check "own environment: the command is linked into ~/.local/bin" \
+    test "$(readlink "$fx/home/.local/bin/enmaas")" = "$fx/data/enmaas/venv/bin/enmaas"
+  check "own environment: the linked command runs" \
+    bash -c '"$1" --version | grep -q "^enmaas "' _ "$fx/home/.local/bin/enmaas"
+  check "own environment: a ~/.local/bin that is not on PATH is reported" \
+    log_says "$fx/home/.local/bin is not on your PATH."
+  check "own environment: the gateway URL is saved" \
+    holds_exactly "$fx/home/.config/enmaas/config.toml" 'base_url = "https://gw.example.test"'
+
+  # A second run reinstalls into the same environment, also with uv on PATH,
+  # so there is never a second copy.
+  FX_HOME="$fx/home" fx_run own-env 0 --cli-only
+  check "own environment: a later run with uv on PATH keeps using the environment" \
+    log_says "reinstalling into the command's own environment at $fx/data/enmaas/venv"
+  FX_HOME="$fx/home" FX_PATH="$fx/home/.local/bin" fx_run own-env 0 --cli-only
+  check "own environment: nothing is said about PATH once the command is found" \
+    bash -c '! grep -qF "is not on your PATH" "$1"' _ "$FX_LOG"
+
+  FX_HOME="$fx/home" FX_PATH_ONLY="$bare_path" fx_run own-env 0 --uninstall --cli-only
+  check "own environment: uninstall says what it removed" \
+    log_says "removed the environment at $fx/data/enmaas/venv and its link"
+  check "own environment: uninstall removes the environment" test ! -e "$fx/data/enmaas/venv"
+  check "own environment: uninstall removes the link" \
+    bash -c '[[ ! -e "$1" && ! -L "$1" ]]' _ "$fx/home/.local/bin/enmaas"
+
+  # A file at the link's path that the installer did not put there is kept.
+  fx="$FIXTURES/own-env-taken"
+  mkdir -p "$fx/home/.local/bin"
+  printf '%s\n' '#!/bin/sh' 'echo mine' >"$fx/home/.local/bin/enmaas"
+  FX_HOME="$fx/home" FX_PATH_ONLY="$bare_path" fx_run own-env-taken 1 --cli-only \
+    --gateway https://gw.example.test
+  check "own environment: a command already at the link's path is refused" \
+    log_says "exists and this installer did not create it"
+  check "own environment: that command is left as it was" \
+    holds_exactly "$fx/home/.local/bin/enmaas" '#!/bin/sh
+echo mine'
+  check "own environment: the refusal came before the environment was made" \
+    test ! -e "$fx/data/enmaas"
+else
+  echo "SKIP: this python3 cannot make an environment, so the own-environment fixtures did not run"
+fi
+
 echo
 if [[ $FAILS -eq 0 ]]; then
   echo "install test: all checks passed"
