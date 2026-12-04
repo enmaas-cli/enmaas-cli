@@ -34,14 +34,26 @@ short receipt. The full answer stays out of the conversation that asked for it.
 - **A ledger.** `enmaas usage` shows what you spent. A token budget can refuse a
   run before it starts.
 
-## What is new in 0.8.0
+## What is new in 0.9.0
 
-A hardening release. Keys and refused gateway URLs stay out of error text.
-State files are private, including the ones an older version left open. A bad
-reply keeps its charge, and a budgeted run stops when the ledger is damaged.
-The guard recognizes more shell forms. Read the
-[changelog](CHANGELOG.md), including its
-[Known limits](CHANGELOG.md#known-limits), before you rely on the guard.
+- **Roles.** `enmaas ask --role NAME` and `enmaas map --role NAME` name a kind
+  of work in place of a model. When an answer fails a check, the next model of
+  the role is tried inside the same command, so a failure does not come back to
+  you to send again. One role ships, `review-code`, and you can define your own.
+  This is new, and only one role has a measurement behind it.
+- **Answer checks.** `--max-answer-chars` and `--require-text` fail an answer
+  that is too long or lacks a marker, beside `--schema`.
+- **`enmaas doctor`.** One command checks the whole setup and gives a fix for
+  each problem.
+- **Any gateway.** A first call that fails says what to change, and
+  `default_dialect` handles model names enmaas does not know.
+- **pi.** The installer sets up the skill and the guard for pi, beside Claude
+  Code and Codex.
+- **A first install that works.** The installer no longer needs `uv` or `pipx`.
+
+Read the [changelog](CHANGELOG.md), including its
+[Known limits](CHANGELOG.md#known-limits), before you rely on a role or on the
+guard.
 
 ## Install
 
