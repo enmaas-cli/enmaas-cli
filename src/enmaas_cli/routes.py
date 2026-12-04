@@ -145,23 +145,24 @@ def effective_routes(configured: dict[str, Route]) -> dict[str, Route]:
     return dict(sorted(merged.items()))
 
 
+def route_lines(route: Route) -> list[str]:
+    """One role as text lines. Every value from the config is printed inert."""
+    pinned = "  (pinned)" if route.pinned else ""
+    lines = [f"{route.name}  ({route.source}){pinned}"]
+    for rung, model in enumerate(route.ladder, start=1):
+        lines.append(f"  {rung}. {printable(model)}")
+    if route.require:
+        lines.append(f"  requires  {', '.join(route.require)}")
+    if route.evidence:
+        lines.append(f"  evidence  {printable(route.evidence)}")
+    return lines
+
+
 def format_routes(routes: dict[str, Route]) -> str:
-    """The table as text. Every value from the config is printed inert."""
+    """The table as text, with a blank line between roles."""
     if not routes:
         return "No roles are defined."
-    lines: list[str] = []
-    for route in routes.values():
-        if lines:
-            lines.append("")
-        pinned = "  (pinned)" if route.pinned else ""
-        lines.append(f"{route.name}  ({route.source}){pinned}")
-        for rung, model in enumerate(route.ladder, start=1):
-            lines.append(f"  {rung}. {printable(model)}")
-        if route.require:
-            lines.append(f"  requires  {', '.join(route.require)}")
-        if route.evidence:
-            lines.append(f"  evidence  {printable(route.evidence)}")
-    return "\n".join(lines)
+    return "\n\n".join("\n".join(route_lines(route)) for route in routes.values())
 
 
 def routes_json(routes: dict[str, Route]) -> list[dict[str, Any]]:

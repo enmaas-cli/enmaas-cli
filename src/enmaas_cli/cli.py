@@ -34,6 +34,7 @@ from .dialect import (
     resolve_dialect,
 )
 from .errors import BadReplyError, CallError, ExitCode, where
+from .outcomes import format_routes_observed, load_outcomes, routes_observed_json
 from .outputs import (
     MAX_INSPECT_CHARS,
     allow_read,
@@ -51,7 +52,7 @@ from .receipts import (
     refusal_receipt,
 )
 from .rolemap import run_role_job
-from .routes import RouteError, effective_routes, format_routes, routes_json
+from .routes import RouteError, effective_routes
 from .routing import (
     OUTCOME_OK,
     ROUTING_FILE,
@@ -359,6 +360,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     routes = sub.add_parser("routes", help="show the routing table: each role and its models")
     routes.add_argument("--json", action="store_true")
+    routes.add_argument(
+        "--since",
+        type=positive_int,
+        metavar="DAYS",
+        help="count only the outcomes of the last N days",
+    )
 
     inspect = sub.add_parser("inspect", help="print a bounded prefix of one file")
     inspect.add_argument("path", type=Path)
@@ -955,7 +962,10 @@ def _refused(
 
 
 def _routes(args: argparse.Namespace, config: Config, final: Final) -> int:
-    """Print the routing table in effect. Sends nothing and needs no key."""
+    """Print the routing table in effect, with what the outcomes log shows for each role.
+
+    Sends nothing and needs no key.
+    """
     try:
         routes = effective_routes(config.routes)
     except (RouteError, OSError, ValueError) as exc:
@@ -964,11 +974,25 @@ def _routes(args: argparse.Namespace, config: Config, final: Final) -> int:
         # the config loaded.
         final.code = int(ExitCode.ERROR)
         return _setup_error(args, f"the packaged routing table could not be read: {exc}")
+    log = state_root() / ROUTING_FILE
+    since = datetime.now(UTC) - timedelta(days=args.since) if args.since is not None else None
+    observed, skipped, not_regular = load_outcomes(log, since)
     final.code = int(ExitCode.OK)
+    if not_regular:
+        print(
+            f"warning: {printable(str(log))} is not a regular file, "
+            "so no outcomes were read from it",
+            file=sys.stderr,
+        )
+    if skipped:
+        print(
+            f"warning: {skipped} rows of {printable(str(log))} could not be read and were skipped",
+            file=sys.stderr,
+        )
     if args.json:
-        print(json.dumps(routes_json(routes), indent=2))
+        print(json.dumps(routes_observed_json(routes, observed), indent=2))
     else:
-        print(format_routes(routes))
+        print(format_routes_observed(routes, observed))
     return int(ExitCode.OK)
 
 

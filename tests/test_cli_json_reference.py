@@ -175,11 +175,24 @@ def test_the_models_table_matches_the_models_list(
 
 
 def test_the_routes_table_matches_the_routes_list(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    log = tmp_path / "state" / "enmaas" / "runs" / "routing.jsonl"
+    log.parent.mkdir(parents=True)
+    # One failed answer, so the list holds a failure kind.
+    row = {
+        "timestamp": "2026-12-04T10:00:00+00:00",
+        "command": "ask",
+        "role": "review-code",
+        "rung": 1,
+        "model": MODEL,
+        "outcome": "TruncatedAnswerError",
+    }
+    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
     assert main(["--config", str(tmp_path / "none.toml"), "routes", "--json"]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert rows
+    assert rows[0]["observed"][0]["failure_kinds"]
     assert _documented("### The `routes` list") == _paths(rows)
 
 
