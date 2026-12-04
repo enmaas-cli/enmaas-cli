@@ -32,6 +32,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
   sends a request to adds one row: the role, the model, its place in the
   ladder, and how it ended. A `map` row also holds the counts of the items the
   model was sent. The usage ledger keeps its format, with one row per model.
+- `enmaas routes` shows what the outcomes log holds for each role: per model,
+  how many answers it was asked for, how many passed their checks, and the
+  failed ones by the name of the failure. `--since DAYS` counts only the last N
+  days. The numbers describe checks and not correctness, and enmaas never
+  changes the routing table from them.
 - Two answer checks on `ask` and `map`. `--max-answer-chars N` fails an answer
   of more than N characters. `--require-text TEXT` fails an answer that does not
   contain TEXT, matched literally, and can be repeated. A failed check is

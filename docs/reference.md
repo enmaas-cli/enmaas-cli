@@ -94,6 +94,43 @@ replaced, so they cannot act on the terminal.
 `ask --role NAME` and `map --role NAME` run a role from this table. See
 [Roles](#roles). See [Routes](#routes) for how to define a role.
 
+Once a role has run, `routes` also shows what the
+[outcomes log](#routing-outcomes) holds for it:
+
+```
+extract  (config)
+  1. rits/deepseek-ai/DeepSeek-V4.1-Flash-1017
+  2. rits/zai-org/glm-5-3
+  requires  schema
+  observed  1. rits/deepseek-ai/DeepSeek-V4.1-Flash-1017: 52 tried, 47 passed (90%)
+               MissingAnswer 1
+               ValidationError 4
+            2. rits/zai-org/glm-5-3: 5 tried, 5 passed (100%)
+
+Passed means the answer passed its checks. It does not mean the answer was correct.
+```
+
+Each `observed` line is one model: how many answers it was asked for and how
+many passed. An `ask` is one answer, and a `map` run is one per item the model
+was sent. The lines under a model give its failed answers by the name of the
+failure. `--since DAYS` counts only the last N days.
+
+Read the numbers for what they are. A first model that passes almost nothing is
+a wasted request on every run, and a later model that is never reached could be
+dropped. A high pass rate says the answers had the right shape. It says nothing
+about whether they were right, so it is not a reason to trust a model with work
+where a wrong answer looks like a right one. enmaas never changes the table from
+these numbers. A ladder is changed by editing it, with a measurement behind the
+change.
+
+A model that the log holds but the role's ladder no longer does is listed with
+`-.` in place of its number and the note `(not in the ladder now)`. A role that
+the log holds but the table no longer does is listed after the table.
+
+A row of the log that cannot be read is skipped, and a warning on stderr gives
+the count. A log that is a link, or anything else that is not a regular file, is
+not read. Values from the log are printed inert, as values from the config are.
+
 ### Inspect an answer
 
 ```bash
@@ -608,16 +645,27 @@ catalog, an interrupt before the result, or an error inside enmaas.
 
 ### The `routes` list
 
-`routes --json` prints a list, one entry per role, sorted by role name.
+`routes --json` prints a list, one entry per role, sorted by role name. A role
+that the outcomes log holds but the table does not comes after those, also
+sorted by name.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `[].role` | string | The role name |
-| `[].source` | string | `packaged` for the table shipped with enmaas, `config` for the `[routes]` table |
-| `[].ladder` | list of strings | The model ids, cheapest first |
+| `[].source` | string | `packaged` for the table shipped with enmaas, `config` for the `[routes]` table, `outcomes-log` for a role that only the outcomes log holds |
+| `[].ladder` | list of strings | The model ids, cheapest first. Empty for an `outcomes-log` role |
 | `[].pinned` | boolean | True when the ladder holds one model |
 | `[].require` | list of strings | The content checks the role requires: `schema`, `max-chars`, `anchor` |
 | `[].evidence` | string | The measurement behind the entry, empty when none is given |
+| `[].observed` | list | What the outcomes log holds for the role, one entry per model: the ladder's models first, in ladder order, then any other by name. Empty when the role has not run |
+| `[].observed[].model` | string | The model id |
+| `[].observed[].rung` | integer or null | The model's place in the ladder now, from 1. Null when the ladder does not hold it |
+| `[].observed[].tried` | integer | Answers the model was asked for: one per `ask`, one per item of a `map` run |
+| `[].observed[].passed` | integer | Of those, the answers that passed their checks |
+| `[].observed[].failed` | integer | Of those, the answers that failed |
+| `[].observed[].failure_kinds` | list | The failed answers by the name of the failure |
+| `[].observed[].failure_kinds[].kind` | string | The name of the failure |
+| `[].observed[].failure_kinds[].count` | integer | How many answers ended with it |
 
 ### Errors
 

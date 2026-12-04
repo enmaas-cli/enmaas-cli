@@ -84,6 +84,61 @@ For a second opinion, choose a different model family from the current assistant
 Run `enmaas models` for the live catalog. Neither
 dialect's catalog is complete on its own, so the merged view is the real one.
 
+## Roles
+
+A role names a kind of work and holds the models for it, cheapest first. With
+`--role NAME` in place of `-m`, a failed answer is sent to the role's next model
+inside the same command, so a failure does not come back to you to send again.
+
+    enmaas routes
+
+lists the roles, their models, and the checks each one requires. Use a role
+when one fits the work. One ships with enmaas:
+
+| Role | Use it for | Models |
+|---|---|---|
+| `review-code` | reviewing a diff or a module for defects | one, measured on that work |
+
+    enmaas ask --role review-code -f change.diff -p "Review this diff for defects."
+
+When no role fits, name a model as before. `--role` and `-m` cannot be combined.
+
+An answer passes when it arrived, is not empty, was not cut off at the token
+limit, and meets the checks you gave. A role with more than one model refuses to
+start without the checks it requires, and the message names the missing flag.
+
+A role uses free models only. A model that is not known to be free is skipped,
+and the receipt says so. Do not pass `--allow-paid` unless the user asked for
+it: it spends their budget.
+
+With `map --role`, an item that fails is sent again inside the run: alone to the
+same model when the run batches, then to the next model. The receipt gives one
+line per model. An item is counted once, by its last result, so `failed` is
+what no model could do.
+
+A pass means the answer had the right shape, not that it is correct. The receipt
+and `enmaas routes` report pass rates. Do not read them as accuracy.
+
+## Checking an answer
+
+Three flags fail an answer for a reason a program can test. Use them whenever
+the prompt asks for a fixed shape, with or without a role.
+
+- `--schema PATH`: the answer must be JSON that conforms. See Structured output.
+- `--max-answer-chars N`: the answer must be at most N characters. Ask for a
+  short answer in the prompt and set this to keep it within what `inspect`
+  prints. It is not `--max-tokens`, which cuts an answer off.
+- `--require-text TEXT`: the answer must contain TEXT, matched literally and
+  with case. Repeat it to require several. Use it when the prompt asks for a
+  marker such as a line starting `VERDICT:`.
+
+    enmaas ask -f change.diff --max-answer-chars 1500 --require-text "VERDICT:" <<'PROMPT'
+    Review this diff. End with one line: VERDICT: CLEAN or VERDICT: DEFECTS.
+    PROMPT
+
+A failed check exits 1 for `ask` and fails the item for `map`, as a failed
+schema does.
+
 ## Invocation
 
 Bulk work, one output file per item:
@@ -204,7 +259,7 @@ can be counted without importing this package.
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | all succeeded | continue |
-| 1 | config, auth, or validation error, or a `map` whose `results.jsonl` could not be written | read the message, it names the fix |
+| 1 | config, auth, or validation error, or a `map` whose `results.jsonl` could not be written. With `--role`: every model of the role failed, or the role could not start | read the message, it names the fix |
 | 2 | partial failure | read the failures from `results.jsonl` in the outdir, as shown below |
 | 3 | circuit breaker or token budget stopped the run | read the receipt; raise a spent budget before using `--resume` |
 | 130 or 143 | stopped by SIGINT or SIGTERM; after one signal a `map` recorded its spend and printed its receipt first | re-run the `map` with `--resume` to finish; for an `ask`, check whether the answer file exists before running it again |

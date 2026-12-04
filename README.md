@@ -78,6 +78,10 @@ printf '%s\n' '{"id": "a", "n": 7}' '{"id": "b", "n": 12}' > items.jsonl
 printf 'Answer EVEN or ODD for each item.\n===PER ITEM===\nNUMBER: {n}\n' > template.txt
 enmaas map --items items.jsonl --template template.txt --outdir out
 
+# A role in place of a model: a failed answer goes to the role's next model
+enmaas ask --role review-code -f change.diff -p "Review this diff for defects."
+enmaas routes                    # the roles, their models and how they have done
+
 enmaas inspect out/a.md          # a bounded preview
 enmaas allow-read out/a.md       # you, in your terminal: grant a full read
 enmaas usage --since 30          # what you have spent
