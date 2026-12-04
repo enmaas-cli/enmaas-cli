@@ -471,9 +471,15 @@ def _value_options(name: str) -> set[str]:
     return _VALUE_OPTIONS.get(name, set())
 
 
+# With one of these, grep and ripgrep print about themselves and exit. They
+# open no file, whatever else is on the command line. Only the full long
+# form counts: a shortened one is left unknown, and so is checked as a read.
+_SEARCH_INFO_OPTIONS = frozenset({"--version", "--help"})
+
+
 def _known_search_option(name: str, option: str) -> bool:
     switches = _RG_SWITCHES if name == "rg" else _GREP_SWITCHES
-    return option in _value_options(name) | _SEARCH_SWITCHES | switches
+    return option in _value_options(name) | _SEARCH_SWITCHES | switches | _SEARCH_INFO_OPTIONS
 
 
 def _option_arity(name: str, option: str) -> int:
@@ -557,6 +563,7 @@ def _reader_operands(
     expression_given = False
     metadata = False
     uncertain = False
+    info = False
     data_arguments = False
     expression_reader = name in _SEARCHERS | {"sed", "awk", "gawk", "jq"}
     metadata_options = {
@@ -600,6 +607,8 @@ def _reader_operands(
                 pattern = value if pattern is None else "*"
             if name in _SEARCHERS and option in metadata_options:
                 metadata = True
+            if name in _SEARCHERS and option in _SEARCH_INFO_OPTIONS:
+                info = True
         elif expression_reader and not expression_given:
             expression_given = True
             if name in _PROGRAM_READERS:
@@ -609,7 +618,10 @@ def _reader_operands(
             if name == "strings" and value.startswith("@"):
                 # strings reads more options from the file named after @.
                 inputs.append(value[1:])
-    return operands, pattern, metadata and not uncertain, _program_paths(name, programs), inputs
+    # A search that only prints about itself reads nothing, so it is treated
+    # like one that prints no file content, also beside an unknown option.
+    quiet = info or (metadata and not uncertain)
+    return operands, pattern, quiet, _program_paths(name, programs), inputs
 
 
 def _glob_matches(value: str, pattern: str) -> bool:

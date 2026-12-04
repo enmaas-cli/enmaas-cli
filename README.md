@@ -91,7 +91,9 @@ enmaas usage --since 30          # what you have spent
   <img src="docs/img/receipt.svg" alt="A map receipt: model, batch size, twelve items attempted and ok, output directory, index file, tokens and elapsed time" width="80%">
 </p>
 
-`-m MODEL` is optional. The built-in default, `rits/zai-org/glm-5-3`, is free.
+`-m MODEL` is optional. The built-in default, `rits/zai-org/glm-5-3`, is free. It
+is an EnMaaS model: on another gateway, set `default_model` as the
+[reference](docs/reference.md#another-gateway) shows.
 
 ## The output guard
 
@@ -122,8 +124,8 @@ are in [Known limits](CHANGELOG.md#known-limits).
 ## Development
 
 ```bash
-uv venv .venv && source .venv/bin/activate && uv pip install -e ".[dev]"
-make check            # ruff, format, mypy strict, pytest
+make setup            # .venv with the dev tools; no need to activate it
+make check            # ruff, format, mypy strict, pytest in a scratch home
 make check-install    # installs into a throwaway HOME and checks every step
 make live             # free hosted models; needs ENMAAS_BASE_URL and a key
 ```

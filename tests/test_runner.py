@@ -18,6 +18,7 @@ import pytest
 
 from enmaas_cli import openruns
 from enmaas_cli.cli import main
+from enmaas_cli.outputs import MARKER_DIR, is_protected
 from enmaas_cli.receipts import map_receipt
 from enmaas_cli.runner import (
     CircuitBreaker,
@@ -539,6 +540,12 @@ def _charge_rows(tmp_path: Path) -> list[dict[str, Any]]:
 # have no run field. A resume skips the items they record as done, retries
 # the rest, seeds the per-run budget from their charge rows, and appends
 # after their bytes without changing them.
+#
+# In the repository each directory keeps its protection records under
+# `enmaas-output.fixture`, not under the name 0.7.1 wrote. Under the real
+# name the committed answers would be protected where they lie, and the
+# output guard would deny an assistant every search of this checkout. The
+# copy a test works on gets the real name back.
 
 
 FIXTURE = Path(__file__).parent / "data" / "v0.7.1-map"
@@ -565,6 +572,9 @@ def _handler(request: httpx.Request) -> httpx.Response:
 async def _resume(tmp_path: Path, mode: str, ids: str) -> tuple[Path, str, MapOutcome]:
     outdir = tmp_path / "out"
     shutil.copytree(FIXTURE / mode, outdir)
+    (outdir / "enmaas-output.fixture").rename(outdir / MARKER_DIR)
+    # The records are the ones 0.7.1 wrote, and they still protect its answers.
+    assert is_protected(outdir / "a.md")
     old = (outdir / "results.jsonl").read_text(encoding="utf-8")
     items = tmp_path / "items.jsonl"
     items.write_text(

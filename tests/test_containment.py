@@ -704,3 +704,49 @@ def test_dollar_quote_reading_matches_bash(tmp_path: Path) -> None:
         protect(protected / os.fsdecode(expected))
         assert bash_tool(protected, f"cat $'{body}'"), body
         assert bash_tool(ordinary, f"cat $'{body}'") is None, body
+
+
+# A searcher asked about itself reads nothing.
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rg --version",
+        "rg --help",
+        "grep --version",
+        "grep --help",
+        "rg --version | head -1",
+        "rg --no-config --version",
+        # The tool prints its version and exits before it looks at an operand.
+        "grep --version 'answer with spaces.md'",
+        "rg --version x .",
+    ],
+)
+def test_a_searcher_asked_about_itself_is_allowed_beside_an_answer(
+    files: tuple[Path, Path], command: str
+) -> None:
+    output, _ = files
+    assert check_tool(event("Bash", output.parent, command=command)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Here --version is the pattern, not an option.
+        "rg -e --version",
+        "rg -e --version .",
+        "grep -r -e --help .",
+        "grep -r -- --version .",
+        "rg -- --help",
+        # A shortened or longer option is not the one that prints and exits.
+        "rg --vers",
+        "grep -r --version-sort x .",
+        "rg --helpful x",
+    ],
+)
+def test_a_search_that_only_looks_like_a_question_is_still_checked(
+    files: tuple[Path, Path], command: str
+) -> None:
+    output, _ = files
+    assert check_tool(event("Bash", output.parent, command=command)), command
