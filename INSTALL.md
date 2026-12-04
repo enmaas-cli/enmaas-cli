@@ -1,7 +1,7 @@
 # Install enmaas
 
 This guide takes about ten minutes. It covers a Linux or macOS machine with
-Claude Code, Codex, both, or neither.
+Claude Code, Codex, pi, any of them together, or none.
 
 ## Before you start
 
@@ -21,9 +21,9 @@ You need:
 - Network access to GitHub. The repository is public, so `git clone` needs no
   account or credential.
 
-Claude Code or Codex are optional. The CLI works on its own. The installer sets up
+Claude Code, Codex and pi are optional. The CLI works on its own. The installer sets up
 the agent pieces for each host whose configuration directory exists (`~/.claude`,
-`~/.codex`). If you have installed a host but never started it, start it once
+`~/.codex`, `~/.pi/agent`). If you have installed a host but never started it, start it once
 before step 2, or run the installer again afterwards.
 
 ## 1. Get the code
@@ -52,8 +52,8 @@ It does five things and prints each one:
    this first, so a machine that cannot install the command learns so before
    anything is written or asked.
 2. Writes the gateway URL as `base_url` in `~/.config/enmaas/config.toml`, keeping anything else already in that file.
-3. Copies the agent skill into `~/.claude/skills/enmaas/` and `~/.codex/skills/enmaas/`, for each host directory that exists. The skill is what teaches the assistant when to delegate and how to handle the results.
-4. Installs the output guard, a small `PreToolUse` hook, and registers it in `~/.claude/settings.json` and `~/.codex/config.toml`. The guard denies the ordinary file reads an assistant makes on a full answer file, so the answer stays out of its context unless you allow it. It protects against accidental reads; it is not a sandbox. Step 6 shows what that looks like.
+3. Copies the agent skill into `~/.claude/skills/enmaas/`, `~/.codex/skills/enmaas/` and `~/.pi/agent/skills/enmaas/`, for each host directory that exists. The skill is what teaches the assistant when to delegate and how to handle the results. For pi, a skill already at `~/.agents/skills/enmaas`, where pi reads skills too, is left as it is and no second copy is made.
+4. Installs the output guard, a small `PreToolUse` hook, and registers it in `~/.claude/settings.json` and `~/.codex/config.toml`. Pi has no hook file, so there the guard is an extension, one file at `~/.pi/agent/extensions/enmaas-guard.ts`, that runs the same guard script. The guard denies the ordinary file reads an assistant makes on a full answer file, so the answer stays out of its context unless you allow it. It protects against accidental reads; it is not a sandbox. Step 6 shows what that looks like.
 5. Checks the key file. If it is missing, the installer still finishes and tells you how to create it. It does not test the key itself; step 4 does.
 
 Options:
@@ -76,8 +76,8 @@ including one you wrote yourself. `--dry-run` does not name that entry. It
 checks both host files before writing and refuses to touch one it cannot edit
 safely.
 
-The installer honours `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and an absolute
-`XDG_DATA_HOME` if you have set them. The paths in this guide are the defaults.
+The installer honours `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR` and
+an absolute `XDG_DATA_HOME` if you have set them. The paths in this guide are the defaults.
 
 ## 3. Add your key
 
@@ -169,9 +169,20 @@ Start Codex. It asks you to review and trust the new hook the first time. Approv
 it once. If it does not ask, open `~/.codex/config.toml` and confirm the block
 between the `# >>> enmaas guard` and `# <<< enmaas guard` lines is present.
 
+### Pi
+
+Run `/reload` in an open pi session, or start a new one. Pi loads the extension
+from `~/.pi/agent/extensions/` and the skill from `~/.pi/agent/skills/`. If the
+guard script is missing, pi shows a warning when a session starts and the guard
+is not active: run `./install.sh` again.
+
+The extension blocks a tool call when the guard denies it, and also when the
+guard cannot be run or does not answer in five seconds. A read that was not
+checked does not go through.
+
 ## 6. Your first delegation
 
-In Claude Code or Codex, from the `enmaas-cli` directory, ask for something that
+In Claude Code, Codex or pi, from the `enmaas-cli` directory, ask for something that
 fits the tool: work that is independent per item, needs no tool calls, and is
 useful as a file. For example:
 
@@ -210,7 +221,8 @@ version. If the run stops partway, fix what it reports and run it again.
 ./install.sh --uninstall
 ```
 
-This removes the command, both skill copies, the guard and its two registrations.
+This removes the command, the skill copies, the guard, its two registrations and
+the pi extension.
 A command the installer put in its own environment is removed with that
 environment and its link.
 The `PreToolUse` list in `settings.json` keeps any other hooks you had, except a
@@ -229,7 +241,10 @@ they are. Delete
 | `Nothing here can install the enmaas command` | There is no `uv`, no `pipx`, and this `python3` cannot make an environment or is older than 3.11. Nothing was changed. | Do one of the things the message lists, then rerun. The quickest is `curl -LsSf https://astral.sh/uv/install.sh \| sh`, which needs no Python packages. On Debian and Ubuntu, `sudo apt install python3-venv` also works. |
 | `~/.local/bin/enmaas exists and this installer did not create it` | With no `uv` or `pipx`, the installer links the command there, and something else already is. | Remove that file if you do not need it, or install `uv` or `pipx`, then rerun. |
 | `The enmaas command is installed, but your shell will not find it yet` | `~/.local/bin` is not on your `PATH`. | Add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` and open a new shell. |
-| `Claude Code: not installed here, skipping` or the same for Codex | That host's configuration directory does not exist yet. | Start the host once, then run `./install.sh` again. |
+| `~/.pi/agent/extensions/enmaas-guard.ts exists and this installer did not write it` | A file with the extension's name is already there, and its first line is not the installer's. Nothing was changed. | Move it away or rename it, then run the installer again. |
+| `enmaas guard is not active: ... was not found` when a pi session starts | The pi extension is installed and the guard script it runs is not. | Run `./install.sh` again. |
+| `enmaas guard: timed out checking this tool call` or `enmaas guard: could not run` in pi | The extension could not get an answer from the guard script, so it blocked the call. | Check that `python3` is on the `PATH` pi runs with. Run `enmaas doctor`. |
+| `Claude Code: not installed here, skipping` or the same for Codex or pi | That host's configuration directory does not exist yet. | Start the host once, then run `./install.sh` again. |
 | `enmaas: command not found` | `~/.local/bin` is not on your `PATH`. | Add it to your shell profile, or run `uv tool update-shell` and open a new shell. |
 | `no EnMaaS key found` or `key file does not exist` | Step 3 is missing. | Create the key file at the path the message names, as shown in step 3. |
 | `no gateway URL configured` | The config file has no `base_url` and `ENMAAS_BASE_URL` is unset. | Run `./install.sh --gateway https://GATEWAY-HOST`, or add `base_url = "https://GATEWAY-HOST"` to `~/.config/enmaas/config.toml`. |

@@ -29,8 +29,8 @@ short receipt. The full answer stays out of the conversation that asked for it.
   session.
 - **Cheap bulk work.** `enmaas map` sends items on their own, several at once.
   The default model is free.
-- **A guard.** A hook for Claude Code and Codex denies what it recognizes as a
-  read of a delegated answer.
+- **A guard.** A hook for Claude Code and Codex, and an extension for pi, denies
+  what it recognizes as a read of a delegated answer.
 - **A ledger.** `enmaas usage` shows what you spent. A token budget can refuse a
   run before it starts.
 
@@ -52,7 +52,7 @@ cd enmaas-cli
 ```
 
 The installer sets up the command, the gateway URL, the skill and the guard for
-whichever of Claude Code and Codex it finds. Put your key in `~/.secrets/enmaas`
+whichever of Claude Code, Codex and pi it finds. Put your key in `~/.secrets/enmaas`
 and run `enmaas doctor`, which checks the setup and says what to fix. The
 [install guide](INSTALL.md) has every step.
 

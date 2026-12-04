@@ -20,7 +20,7 @@ trap cleanup EXIT
 
 # Drop settings that point at the real user's files or at an active virtualenv.
 # PYTHONPYCACHEPREFIX would send Python bytecode outside the temporary HOME.
-unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME \
+unset CLAUDE_CONFIG_DIR CODEX_HOME PI_CODING_AGENT_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME \
   PIPX_HOME PIPX_BIN_DIR PIPX_MAN_DIR UV_CACHE_DIR UV_CONFIG_FILE \
   UV_PYTHON_INSTALL_DIR UV_PYTHON_BIN_DIR PYTHONPATH PYTHONHOME PYTHONPYCACHEPREFIX \
   ENMAAS_BASE_URL ENMAAS_KEY
@@ -469,7 +469,7 @@ fx_run() {
   FX_LOG="$TMP/fixture-$FX_RUNS-$name.log"
   (
     cd "$REPO"
-    export CLAUDE_CONFIG_DIR="$fx/claude" CODEX_HOME="$fx/codex"
+    export CLAUDE_CONFIG_DIR="$fx/claude" CODEX_HOME="$fx/codex" PI_CODING_AGENT_DIR="$fx/pi"
     export XDG_DATA_HOME="${FX_DATA:-$fx/data}"
     HOME="${FX_HOME:-$HOME}" PATH="${FX_PATH_ONLY:-${FX_PATH:+$FX_PATH:}$PATH}" ./install.sh "$@"
   ) </dev/null >"$FX_LOG" 2>&1 || status=$?
@@ -1353,6 +1353,84 @@ echo mine'
 else
   echo "SKIP: this python3 cannot make an environment, so the own-environment fixtures did not run"
 fi
+
+# --- Pi ----------------------------------------------------------------------
+#
+# Pi gets the same skill, and one extension file for the guard. The file's
+# first line marks it as the installer's own.
+
+PI_SRC="$REPO/hosts/pi/enmaas-guard.ts"
+
+# No pi directory: pi is skipped, as the other hosts are.
+fx="$FIXTURES/pi-absent"
+mkdir -p "$fx"
+fx_run pi-absent 0 --skill-only
+check "pi absent: the skill step says it is skipped" log_says "  pi: not installed here, skipping"
+check "pi absent: no pi directory is made" test ! -e "$fx/pi"
+
+fx="$FIXTURES/pi-host"
+mkdir -p "$fx/pi" "$fx/home"
+FX_HOME="$fx/home" fx_run pi-host 0 --skill-only
+check "pi: the extension is the one in the repository" \
+  cmp -s "$PI_SRC" "$fx/pi/extensions/enmaas-guard.ts"
+check "pi: the skill is installed" test -f "$fx/pi/skills/enmaas/SKILL.md"
+check "pi: the run says how to load the extension" \
+  log_says "Next: run /reload in pi, or start a new session."
+check "pi: the guard copy the extension runs is installed" \
+  test -f "$fx/data/enmaas/guard/hooks/pre-tool-use.py"
+check "pi: no temporary file is left beside the extension" \
+  bash -c '[[ "$(ls "$1")" == enmaas-guard.ts ]]' _ "$fx/pi/extensions"
+
+# A second run replaces the installer's own file, also one that was edited.
+printf '%s\n' '// enmaas output guard for pi.' 'export default function () {}' \
+  >"$fx/pi/extensions/enmaas-guard.ts"
+FX_HOME="$fx/home" fx_run pi-host 0 --skill-only
+check "pi: a second run puts the repository's extension back" \
+  cmp -s "$PI_SRC" "$fx/pi/extensions/enmaas-guard.ts"
+
+FX_HOME="$fx/home" fx_run pi-host 0 --skill-only --dry-run
+check "pi dry run: it names the extension it would install" \
+  log_says "$fx/pi/extensions/enmaas-guard.ts: would install the enmaas guard extension"
+
+FX_HOME="$fx/home" fx_run pi-host 0 --skill-only --uninstall
+check "pi uninstall: it says the extension is removed" \
+  log_says "$fx/pi/extensions/enmaas-guard.ts: removed the enmaas guard extension"
+check "pi uninstall: the extension is gone" test ! -e "$fx/pi/extensions/enmaas-guard.ts"
+check "pi uninstall: the skill is gone" test ! -e "$fx/pi/skills/enmaas"
+
+# An extension file the installer did not write is never replaced or removed.
+fx="$FIXTURES/pi-foreign"
+mkdir -p "$fx/pi/extensions" "$fx/home"
+printf '%s\n' '// my own extension' 'export default function () {}' \
+  >"$fx/pi/extensions/enmaas-guard.ts"
+cp "$fx/pi/extensions/enmaas-guard.ts" "$TMP/pi-foreign.before"
+FX_HOME="$fx/home" fx_run pi-foreign 1 --skill-only
+check "pi foreign file: the refusal says the installer did not write it" \
+  log_says "exists and this installer did not write it"
+check "pi foreign file: it is left as it was" \
+  cmp -s "$TMP/pi-foreign.before" "$fx/pi/extensions/enmaas-guard.ts"
+check "pi foreign file: the refusal came before the skill was copied" \
+  test ! -e "$fx/pi/skills"
+FX_HOME="$fx/home" fx_run pi-foreign 0 --skill-only --uninstall
+check "pi foreign file: uninstall leaves it too" \
+  cmp -s "$TMP/pi-foreign.before" "$fx/pi/extensions/enmaas-guard.ts"
+
+# A skill already in ~/.agents/skills, where pi reads too, is not doubled.
+fx="$FIXTURES/pi-agents-skill"
+mkdir -p "$fx/pi" "$fx/home/.agents/skills/enmaas"
+printf '%s\n' '---' 'name: enmaas' 'description: mine' '---' \
+  >"$fx/home/.agents/skills/enmaas/SKILL.md"
+FX_HOME="$fx/home" fx_run pi-agents-skill 0 --skill-only
+check "pi with a skill in ~/.agents: the run says it is left as it is" \
+  log_says "a skill is already at $fx/home/.agents/skills/enmaas"
+check "pi with a skill in ~/.agents: no second copy is made" test ! -e "$fx/pi/skills/enmaas"
+check "pi with a skill in ~/.agents: that skill is not changed" \
+  holds_exactly "$fx/home/.agents/skills/enmaas/SKILL.md" '---
+name: enmaas
+description: mine
+---'
+check "pi with a skill in ~/.agents: the extension is still installed" \
+  cmp -s "$PI_SRC" "$fx/pi/extensions/enmaas-guard.ts"
 
 echo
 if [[ $FAILS -eq 0 ]]; then

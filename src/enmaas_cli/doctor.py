@@ -239,12 +239,22 @@ def _mentions_guard(path: Path) -> bool:
         return False
 
 
-def _host(name: str, directory: Path, settings: str) -> Check:
+# The first line of the pi extension install.sh writes.
+_PI_MARK = "// enmaas output guard for pi."
+
+
+def _is_pi_extension(path: Path) -> bool:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            return handle.readline(200).startswith(_PI_MARK)
+    except OSError:
+        return False
+
+
+def _host(name: str, directory: Path, *, skill: bool, guard: bool) -> Check:
     """Whether one assistant has the skill and the guard the installer puts there."""
     if not directory.is_dir():
         return Check(name, "skip", f"not installed here (no {_shown(directory)})")
-    skill = (directory / "skills" / "enmaas" / "SKILL.md").is_file()
-    guard = _mentions_guard(directory / settings)
     if skill and guard:
         return Check(name, "ok", "the skill and the output guard are installed")
     absent = [
@@ -263,9 +273,27 @@ def host_checks(env: Mapping[str, str], home: Path) -> list[Check]:
     """One check per assistant the installer knows."""
     claude = Path(env.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex = Path(env.get("CODEX_HOME") or home / ".codex")
+    pi = Path(env.get("PI_CODING_AGENT_DIR") or home / ".pi" / "agent")
+
+    def skill(directory: Path) -> bool:
+        return (directory / "skills" / "enmaas" / "SKILL.md").is_file()
+
     return [
-        _host("Claude Code", claude, "settings.json"),
-        _host("Codex", codex, "config.toml"),
+        _host(
+            "Claude Code",
+            claude,
+            skill=skill(claude),
+            guard=_mentions_guard(claude / "settings.json"),
+        ),
+        _host("Codex", codex, skill=skill(codex), guard=_mentions_guard(codex / "config.toml")),
+        # Pi also reads skills from ~/.agents/skills, and its guard is an
+        # extension file, not an entry in a settings file.
+        _host(
+            "pi",
+            pi,
+            skill=skill(pi) or skill(home / ".agents"),
+            guard=_is_pi_extension(pi / "extensions" / "enmaas-guard.ts"),
+        ),
     ]
 
 
