@@ -172,3 +172,12 @@ def test_the_models_table_matches_the_models_list(
     rows = json.loads(capsys.readouterr().out)
     assert rows == [{"id": MODEL, "dialects": ["anthropic", "openai"]}]
     assert _documented("### The `models` list") == _paths(rows)
+
+
+def test_the_routes_table_matches_the_routes_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--config", str(tmp_path / "none.toml"), "routes", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert rows
+    assert _documented("### The `routes` list") == _paths(rows)

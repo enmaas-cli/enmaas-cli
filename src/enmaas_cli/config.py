@@ -14,6 +14,7 @@ from typing import Any
 
 from enmaas_cli.dialect import Dialect
 from enmaas_cli.pricing import ModelPrice
+from enmaas_cli.routes import Route, RouteError, parse_routes
 
 DEFAULT_MODEL = "rits/zai-org/glm-5-3"
 
@@ -21,10 +22,12 @@ DEFAULT_MODEL = "rits/zai-org/glm-5-3"
 class ConfigError(Exception):
     """A configured control that cannot be honoured as written.
 
-    Raised only for the [budget] table. Every other key degrades to its
-    default with a warning, because the others are preferences. A budget
-    is a control: silently ignoring a malformed one would permit the
-    unlimited spend the user was trying to prevent.
+    Raised for the [budget] and [routes] tables. Every other key degrades
+    to its default with a warning, because the others are preferences. A
+    budget is a control: silently ignoring a malformed one would permit the
+    unlimited spend the user was trying to prevent. A role is a choice of
+    model: silently dropping a malformed one would send work to a model
+    nobody chose.
     """
 
 
@@ -50,6 +53,9 @@ class Config:
     # nobody asked for.
     budget_window_days: int | None = None
     budget_tokens: int | None = None
+    # Roles from the [routes] table only. The table shipped with the
+    # package is applied by routes.effective_routes, not stored here.
+    routes: dict[str, Route] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
 
@@ -108,6 +114,11 @@ def _read_key(
             updates["prices"] = parsed
     elif key == "budget":
         updates.update(_parse_budget(value))
+    elif key == "routes":
+        try:
+            updates["routes"] = parse_routes(value, source="config")
+        except RouteError as exc:
+            raise ConfigError(str(exc)) from exc
     elif key == "dialect_overrides":
         if isinstance(value, dict):
             overrides, override_warnings = _parse_dialect_overrides(value)

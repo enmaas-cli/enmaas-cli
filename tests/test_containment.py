@@ -146,6 +146,8 @@ def test_shell_segments_cd_globs_and_default_search(files: tuple[Path, Path]) ->
         "enmaas ask 'inspect allow-read --stdout'",
         "enmaas map jobs.jsonl",
         "enmaas usage",
+        "enmaas routes",
+        "enmaas routes --json",
         "enmaas record --response-file nested/answer.md",
     ],
 )

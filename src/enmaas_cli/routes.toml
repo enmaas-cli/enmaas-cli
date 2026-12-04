@@ -1,0 +1,11 @@
+# The routing table shipped with enmaas.
+#
+# A role names a kind of work. Its ladder lists the models to try, cheapest
+# first. A ladder of one pins the role to that model.
+#
+# An entry belongs here only when a measurement supports it. `evidence` says
+# which one.
+
+[review-code]
+ladder = ["rits/zai-org/glm-5-3"]
+evidence = "two code review fixtures scored against hand-verified defects, 2026-11-18"

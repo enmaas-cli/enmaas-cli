@@ -5,6 +5,22 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A routing table. A role names a kind of work and lists the models for it,
+  cheapest first. One role ships with the package: `review-code`, with one
+  model. A `[routes.NAME]` table in the config replaces a shipped role or adds
+  one. The new `enmaas routes` command prints the table in effect, as text or
+  with `--json`. It sends no request and needs no key. This release only reads
+  and reports the table: `ask` and `map` do not select a model from it yet.
+
+### Changed
+
+- A config file with a malformed `[routes]` table is now an error for every
+  command that reads the config, as a malformed `[budget]` table is. Before,
+  `routes` was an unknown key and was ignored with a warning, so a config that
+  already holds a top-level `routes` key must have it removed or corrected.
+
 ## [0.8.0] - 2026-11-18
 
 ### Security
