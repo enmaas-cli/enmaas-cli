@@ -5,6 +5,15 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-04
+
+Role routing, a setup check, support for pi, and fixes for the problems a new
+user met on a machine or a gateway other than the author's.
+
+Role routing is new. It runs only when you pass `--role`: without it, `ask` and
+`map` behave as they did in 0.8.0. One role ships, with one model. Read
+[Known limits](#known-limits) for what has and has not been measured.
+
 ### Added
 
 - A routing table. A role names a kind of work and lists the models for it,
@@ -104,6 +113,41 @@ and versions follow [Semantic Versioning](https://semver.org/).
   command that reads the config, as a malformed `[budget]` table is. Before,
   `routes` was an unknown key and was ignored with a warning, so a config that
   already holds a top-level `routes` key must have it removed or corrected.
+
+### Known limits
+
+Every limit listed under [0.8.0](#080---2026-11-18) is still open, the limits
+of the output guard among them. These are new in 0.9.0.
+
+- No role with more than one model has been measured. The one role that
+  ships, `review-code`, has one model, chosen on two code review fixtures. On
+  one synthetic extraction task all three free EnMaaS models passed every
+  check and were correct, so a second model was never needed there. Whether a
+  ladder pays for itself on harder work is not known yet.
+- A check shows that an answer has the right shape. It does not show that the
+  answer is correct. In testing, one model gave a schema-valid wrong answer on
+  one run and the right one on another. Moving to the next model does nothing
+  for an answer like that. For work where a wrong answer looks like a right
+  one, use a role with one model that has been measured on that work.
+- The pass rates `enmaas routes` shows are rates of passing checks. They are
+  not accuracy.
+- A `map` run with a role that is killed before it writes its ledger rows is
+  settled by the next command, and its whole spend is then recorded under the
+  role's first model. The total and the budget are right. The split between
+  models is not.
+- With a role, `enmaas usage` counts a `map` run as one call per model that
+  was sent a request, and an `ask` as one call per model tried.
+- The built-in default model, the shipped role, the free models and the
+  reasoning default are those of one gateway, EnMaaS. On another gateway they
+  have to be set in the config file. `enmaas doctor` and the hint on a failed
+  call say how, and the reference has a section on it.
+- The changes in this release were run on Linux only. The installer's new
+  path without `uv` or `pipx`, and the pi extension, have not been run on
+  macOS.
+- The pi extension is not run in CI. It was run by hand in pi. A change in
+  pi's extension API would not be caught by this repository's checks.
+- `enmaas doctor` cannot see a skill or a guard that a plugin supplies, so it
+  reports an assistant set up that way with a warning.
 
 ## [0.8.0] - 2026-11-18
 
@@ -710,7 +754,8 @@ plugin marketplace.
 - A usage ledger with `enmaas usage`.
 - A skill that tells Claude Code and Codex when to delegate.
 
-[Unreleased]: https://github.com/enmaas-cli/enmaas-cli/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/enmaas-cli/enmaas-cli/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/enmaas-cli/enmaas-cli/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/enmaas-cli/enmaas-cli/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/enmaas-cli/enmaas-cli/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/enmaas-cli/enmaas-cli/compare/v0.6.0...v0.7.0
