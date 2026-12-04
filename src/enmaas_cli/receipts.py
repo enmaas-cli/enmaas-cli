@@ -233,20 +233,23 @@ def map_receipt(
     rolling_spent: int = 0,
     model_defaulted: bool = False,
     batch_defaulted: bool = False,
+    role_lines: list[str] | None = None,
 ) -> str:
     """The fixed-shape receipt for a bulk run.
 
     Here rather than inline in the handler so it can be tested without
     running a whole command, the way ask_receipt already is. Takes the
-    model separately because MapOutcome does not carry one.
+    model separately because MapOutcome does not carry one. A run with a
+    role has several models, so `role_lines` take the place of the model
+    line.
     """
     not_attempted = outcome.total - outcome.attempted - outcome.skipped
     model_mark = "  (default)" if model_defaulted else ""
     lines = [_MAP_HEADERS.get(outcome.abort_reason or "", "enmaas map ok")]
     if outcome.abort_reason == "index":
         lines.append(f"  error     {error_text(outcome.index_error or 'unknown')}")
+    lines += role_lines if role_lines is not None else [f"  model     {model}{model_mark}"]
     lines += [
-        f"  model     {model}{model_mark}",
         f"  batch     {outcome.batch}{_batch_mark(outcome, batch_defaulted)}",
         f"  items     {outcome.total} total: {outcome.attempted} attempted, "
         f"{outcome.ok} ok, {outcome.failed} failed, {outcome.skipped} skipped",
@@ -300,7 +303,7 @@ def _map_status(outcome: MapOutcome) -> Literal["ok", "partial", "aborted"]:
 def map_json(
     outcome: MapOutcome,
     *,
-    model: str,
+    model: str | None,
     token_budget: int | None = None,
     rolling_ceiling: int | None = None,
     rolling_spent: int = 0,

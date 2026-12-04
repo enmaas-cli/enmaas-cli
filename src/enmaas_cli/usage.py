@@ -158,6 +158,52 @@ def map_event(outcome: MapOutcome, *, model: str, dialect: str, schema_used: boo
     )
 
 
+def role_map_events(outcome: MapOutcome, *, schema_used: bool) -> list[UsageEvent]:
+    """The events for one `map` invocation with a role: one per model that was sent a request.
+
+    Each event is in the format a run without a role writes, so the reader
+    and the budget treat it the same. Its token counts and its charge are
+    that model's own, and the charges add up to the run's. Its item counts
+    are the items that model was sent, so an item two models were sent is
+    counted in both events.
+
+    The reason a run stopped early goes on the last event, the model that
+    was running when it stopped. Empty when no request was sent; the caller
+    then writes the single event a run without a role would.
+    """
+    sent = [rung for rung in outcome.rungs if rung.requests]
+    events: list[UsageEvent] = []
+    for rung in sent:
+        last = rung is sent[-1]
+        stopped = last and outcome.abort_reason is not None
+        error_kind = None
+        if stopped:
+            error_kind = _MAP_STOP_KINDS.get(outcome.abort_reason or "", "PartialFailure")
+        elif rung.failed or (last and outcome.failed):
+            error_kind = "PartialFailure"
+        events.append(
+            UsageEvent(
+                timestamp=datetime.now(UTC),
+                command="map",
+                model=rung.model,
+                dialect=rung.dialect,
+                input_tokens=rung.input_tokens,
+                cached_tokens=rung.cached_tokens,
+                output_tokens=rung.output_tokens,
+                reasoning_tokens=rung.reasoning_tokens,
+                elapsed=rung.elapsed,
+                status="error" if stopped else "ok",
+                schema_used=schema_used,
+                error_kind=error_kind,
+                items_total=rung.items,
+                items_ok=rung.ok,
+                items_failed=rung.failed,
+                charge=rung.charged,
+            )
+        )
+    return events
+
+
 @dataclass(frozen=True)
 class UsageSummary:
     """Aggregate statistics from events."""

@@ -50,6 +50,7 @@ from .receipts import (
     refusal_json,
     refusal_receipt,
 )
+from .rolemap import run_role_job
 from .routes import RouteError, effective_routes, format_routes, routes_json
 from .routing import (
     OUTCOME_OK,
@@ -57,6 +58,9 @@ from .routing import (
     Attempt,
     Ladder,
     RoleError,
+    map_attempt_rows,
+    map_routing_json,
+    map_routing_lines,
     moves_up,
     plan_ladder,
     routing_json,
@@ -64,7 +68,7 @@ from .routing import (
     with_routing,
     write_attempt,
 )
-from .runner import MapJob, run_job
+from .runner import MapJob, MapOutcome, Rung, run_job
 from .schema import ValidationError
 from .tokens import MAX_TOKEN_COUNT, Usage
 from .usage import (
@@ -76,6 +80,7 @@ from .usage import (
     load_events_counted,
     map_event,
     recorded_event,
+    role_map_events,
     summarize_usage,
     write_event,
 )
@@ -278,7 +283,20 @@ def build_parser() -> argparse.ArgumentParser:
     _add_check_flags(ask)
 
     mp = sub.add_parser("map", help="fan out one call per JSONL item")
-    mp.add_argument("-m", "--model", help="defaults to default_model from config")
+    # One or the other: a role chooses the models.
+    mp_model = mp.add_mutually_exclusive_group()
+    mp_model.add_argument("-m", "--model", help="defaults to default_model from config")
+    mp_model.add_argument(
+        "--role",
+        metavar="NAME",
+        help="the kind of work, from the routing table (see `enmaas routes`). An item "
+        "that fails is sent to the role's next model inside the same run.",
+    )
+    mp.add_argument(
+        "--allow-paid",
+        action="store_true",
+        help="with --role, also use a model that is not known to be free",
+    )
     mp.add_argument("--items", type=Path, required=True)
     mp.add_argument("--template", type=Path, required=True)
     mp.add_argument("--outdir", type=Path, required=True)
@@ -1174,6 +1192,60 @@ async def _ask_role(
     return result.exit_code
 
 
+def _map_ladder(args: argparse.Namespace, config: Config, checks: Checks) -> Ladder | None:
+    """The rungs a `map --role` run may use, or None without a role. Raises RoleError."""
+    if args.role is None:
+        if args.allow_paid:
+            raise RoleError("--allow-paid needs --role")
+        return None
+    return plan_ladder(
+        args.role,
+        configured=config.routes,
+        prices=config.prices,
+        checks=checks,
+        schema=args.schema is not None,
+        allow_paid=args.allow_paid,
+    )
+
+
+def _record_map(
+    outcome: MapOutcome,
+    args: argparse.Namespace,
+    config: Config,
+    ladder: Ladder | None,
+    *,
+    model: str,
+    dialect: str,
+) -> bool:
+    """Write the ledger events of a map run. Returns whether every one was recorded.
+
+    A run with a role writes one event per model that was sent a request,
+    and one outcomes row beside each. A run that sent nothing, and a run
+    without a role, write the single event they always did.
+    """
+    schema_used = args.schema is not None
+    events = role_map_events(outcome, schema_used=schema_used)
+    if not events:
+        events = [map_event(outcome, model=model, dialect=dialect, schema_used=schema_used)]
+    recorded = True
+    for event in events:
+        written = write_event(state_root() / "usage.jsonl", event)
+        _warn_if_untracked(written, config)
+        recorded = recorded and written.recorded
+    if ladder is not None:
+        for attempt, counts in map_attempt_rows(outcome.rungs):
+            failure = write_attempt(
+                state_root() / ROUTING_FILE,
+                command="map",
+                role=ladder.role,
+                attempt=attempt,
+                counts=counts,
+            )
+            if failure is not None:
+                print(f"warning: the routing outcome was not recorded: {failure}", file=sys.stderr)
+    return recorded
+
+
 async def _map(
     client: httpx.AsyncClient,
     settings: CallSettings,
@@ -1182,7 +1254,31 @@ async def _map(
     rolling: RollingCheck,
     final: Final,
 ) -> int:
-    model, model_defaulted = _resolve_model(args.model, config)
+    checks = _checks(args)
+    if args.role is not None:
+        # Under a role a cut-short answer and an empty one fail, so the item
+        # is sent again. Without a role both are kept, as they always were.
+        checks = replace(checks, truncation=True, nonempty=True)
+    try:
+        ladder = _map_ladder(args, config, checks)
+    except (RoleError, RouteError) as exc:
+        final.code = int(ExitCode.ERROR)
+        return _setup_error(args, str(exc))
+    rungs = tuple(
+        Rung(
+            number=number,
+            model=rung_model,
+            thinking=resolve_thinking(args.thinking, rung_model),
+            dialect=_resolve_dialect_override(rung_model, args.dialect, config),
+        )
+        for number, rung_model in (ladder.rungs if ladder is not None else ())
+    )
+    if rungs:
+        # The first rung stands for the run where one model is needed: the
+        # open-run record, and the event of a run that sends nothing.
+        model, model_defaulted = rungs[0].model, False
+    else:
+        model, model_defaulted = _resolve_model(args.model, config)
     dialect = _resolve_dialect_override(model, args.dialect, config)
     batch_defaulted = args.batch is None
     # Resolved before the run, because the open-run record carries it.
@@ -1215,20 +1311,17 @@ async def _map(
         ),
         # Tags the charge rows, so a settle counts only this run's rows.
         run_id=record.run_id if record is not None else None,
-        checks=_checks(args),
+        checks=checks,
+        rungs=rungs,
     )
-    outcome = await run_job(client, settings, job)
+    outcome = await (run_role_job if rungs else run_job)(client, settings, job)
 
-    event = map_event(
-        outcome, model=model, dialect=resolved_dialect, schema_used=args.schema is not None
-    )
-    written = write_event(state_root() / "usage.jsonl", event)
-    _warn_if_untracked(written, config)
-    # Removed after the ledger event, never before. A kill between the two
+    recorded = _record_map(outcome, args, config, ladder, model=model, dialect=resolved_dialect)
+    # Removed after the ledger events, never before. A kill between the two
     # counts this run twice, which only over-counts. The other order could
-    # lose the spend. When the ledger did not take the event, the record
+    # lose the spend. When the ledger did not take every event, the record
     # stays, so a later command settles the run once it can.
-    if written.recorded:
+    if recorded:
         openruns.end(state_root(), record)
     # Reported before the result is printed. From here a stop signal
     # changes nothing.
@@ -1238,13 +1331,15 @@ async def _map(
     if args.json:
         obj = map_json(
             outcome,
-            model=model,
+            model=None if ladder is not None else model,
             token_budget=args.token_budget,
             rolling_ceiling=rolling.ceiling,
             rolling_spent=rolling.spent,
             model_defaulted=model_defaulted,
             batch_defaulted=batch_defaulted,
         )
+        if ladder is not None:
+            obj.update(map_routing_json(ladder, outcome.rungs))
         _emit(json.dumps(obj, indent=2))
     else:
         receipt = map_receipt(
@@ -1255,6 +1350,7 @@ async def _map(
             rolling_spent=rolling.spent,
             model_defaulted=model_defaulted,
             batch_defaulted=batch_defaulted,
+            role_lines=map_routing_lines(ladder, outcome.rungs) if ladder is not None else None,
         )
         _emit(receipt)
     return outcome.exit_code
