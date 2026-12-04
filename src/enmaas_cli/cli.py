@@ -24,6 +24,7 @@ from . import gateway, openruns
 from .ask import send_ask
 from .auth import AuthError, error_text, printable, printable_block, redact, resolve_key
 from .budget import RollingCheck, TokenBudget, metered, rolling_check
+from .checks import Checks
 from .client import CallSettings, _reply_object, make_client
 from .config import Config, ConfigError, default_config_path, load_config
 from .dialect import (
@@ -128,6 +129,38 @@ def positive_float(value: str) -> float:
     return fval
 
 
+def required_text(value: str) -> str:
+    """A text an answer must hold. Empty is refused: every answer holds it."""
+    if not value:
+        raise argparse.ArgumentTypeError("must not be empty")
+    return value
+
+
+def _add_check_flags(parser: argparse.ArgumentParser) -> None:
+    """The answer checks `ask` and `map` share."""
+    parser.add_argument(
+        "--max-answer-chars",
+        type=positive_int,
+        metavar="N",
+        help="fail an answer longer than N characters. Not --max-tokens, which "
+        "cuts the answer off; this one rejects it.",
+    )
+    parser.add_argument(
+        "--require-text",
+        type=required_text,
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="fail an answer that does not contain TEXT, matched literally and "
+        "with case. Repeat the flag to require several.",
+    )
+
+
+def _checks(args: argparse.Namespace) -> Checks:
+    """The answer checks the flags ask for."""
+    return Checks(max_chars=args.max_answer_chars, require_text=tuple(args.require_text))
+
+
 def resolve_thinking(flag: str | None, model: str) -> bool:
     """Decide the `thinking` value to pass to build_request.
 
@@ -214,6 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
     ask.add_argument("--dialect", choices=["anthropic", "openai"])
     ask.add_argument("--schema", type=Path)
     ask.add_argument("--schema-name")
+    _add_check_flags(ask)
 
     mp = sub.add_parser("map", help="fan out one call per JSONL item")
     mp.add_argument("-m", "--model", help="defaults to default_model from config")
@@ -249,6 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     mp.add_argument("--max-tokens", type=positive_int)
     mp.add_argument("--schema", type=Path)
     mp.add_argument("--schema-name")
+    _add_check_flags(mp)
 
     rec = sub.add_parser(
         "record",
@@ -954,6 +989,7 @@ async def _ask(
         schema_file=args.schema,
         schema_name=args.schema_name,
         model_defaulted=model_defaulted,
+        checks=_checks(args),
     )
 
     usage = result.usage
@@ -1020,6 +1056,7 @@ async def _map(
         ),
         # Tags the charge rows, so a settle counts only this run's rows.
         run_id=record.run_id if record is not None else None,
+        checks=_checks(args),
     )
     outcome = await run_job(client, settings, job)
 
