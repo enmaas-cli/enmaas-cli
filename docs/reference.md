@@ -66,6 +66,35 @@ When the template contains the `===PER ITEM===` marker, requests are batched. Th
 
 The `--resume` flag skips items that both have an output file in the outdir and an `ok` row in `results.jsonl`, allowing you to continue an interrupted bulk run without re-processing completed items.
 
+### Show the routing table
+
+```bash
+enmaas routes
+```
+
+Output:
+
+```
+review-code  (packaged)  (pinned)
+  1. rits/zai-org/glm-5-3
+  evidence  two code review fixtures scored against hand-verified defects, 2026-11-18
+```
+
+A role names a kind of work, and its ladder lists the models for that work,
+cheapest first. `routes` prints each role in effect, sorted by name: where it
+comes from (`packaged` for the table shipped with enmaas, `config` for the
+`[routes]` table), its models in order, the checks it requires and the evidence
+behind it. `(pinned)` marks a role with one model. `--json` prints the same as a
+list, described in [The `routes` list](#the-routes-list).
+
+The command sends no request and needs no key and no gateway URL. Values that
+come from the config are printed with every character that cannot be printed
+replaced, so they cannot act on the terminal.
+
+This version only reads and reports the table. `ask` and `map` do not use it
+yet: they still take the model from `-m` or `default_model`. See
+[Routes](#routes) for how to define a role.
+
 ### Inspect an answer
 
 ```bash
@@ -316,6 +345,19 @@ catalog, an interrupt before the result, or an error inside enmaas.
 | `[].id` | string | The model id, with any copy of the key replaced by `***REDACTED***`, as in the text list |
 | `[].dialects` | list of strings | The catalogs that list it: `anthropic`, `openai` or both |
 
+### The `routes` list
+
+`routes --json` prints a list, one entry per role, sorted by role name.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `[].role` | string | The role name |
+| `[].source` | string | `packaged` for the table shipped with enmaas, `config` for the `[routes]` table |
+| `[].ladder` | list of strings | The model ids, cheapest first |
+| `[].pinned` | boolean | True when the ladder holds one model |
+| `[].require` | list of strings | The content checks the role requires: `schema`, `max-chars`, `anchor` |
+| `[].evidence` | string | The measurement behind the entry, empty when none is given |
+
 ### Errors
 
 Without `--json`, an error is one line on stderr starting `error: `. With
@@ -423,6 +465,41 @@ an entry, and that built-in rate also beats a prefix entry: to price a `rits/*`
 model, name its exact id. The gateway publishes no prices, so these can only come
 from whoever knows what the account is charged.
 
+### Routes
+
+```toml
+[routes.extract]
+ladder = ["rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "rits/zai-org/glm-5-3"]
+require = ["schema"]
+evidence = "where the measurement is recorded"
+```
+
+Each `[routes.NAME]` table defines one role. A role with the name of a shipped
+role replaces it whole: no field is taken from the shipped entry. Any other name
+adds a role. Run `enmaas routes` to see the result.
+
+- `ladder` (required): a list of one or more model ids, cheapest first. No id
+  may appear twice.
+- `require` (optional): the content checks a caller must supply for this role.
+  The names are `schema`, `max-chars` and `anchor`.
+- `evidence` (optional): free text that says which measurement put the entry
+  there.
+
+A role name uses lower-case letters, digits and single hyphens.
+
+A ladder with more than one model must name at least one check in `require`.
+Moving to another model only helps where a bad answer can be detected. Without
+a content check, a wrong answer that is well formed is accepted from the first
+model, and the later models are never used. For work where a wrong answer looks
+like a right one, give the role one model.
+
+**A malformed `[routes]` table is an error**, as a malformed `[budget]` table
+is. Every command that reads the config exits 1 and names the problem. A role
+that was dropped with a warning would send work to a model nobody chose.
+
+This version reads and reports the table only. Nothing selects a model from it
+yet, and the checks named in `require` are not yet applied.
+
 ### Rolling token budget
 
 ```toml
@@ -444,7 +521,7 @@ remember to type on every command is no guard at all. For a one-off run against 
 global `--config PATH` already exists.
 
 **A malformed `[budget]` table is an error.** Every other key in
-this file degrades to its default; this one does not. A half-written budget is a
+this file except `[routes]` degrades to its default; this one does not. A half-written budget is a
 request for enforcement that cannot be honoured, and warning while running
 uncapped would be the same false assurance as a flag that silently does nothing.
 Both keys are required, a typo in a key name is rejected, and values must be

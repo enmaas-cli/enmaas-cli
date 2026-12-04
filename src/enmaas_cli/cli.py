@@ -47,6 +47,7 @@ from .receipts import (
     refusal_json,
     refusal_receipt,
 )
+from .routes import RouteError, effective_routes, format_routes, routes_json
 from .runner import MapJob, run_job
 from .schema import ValidationError
 from .tokens import MAX_TOKEN_COUNT, Usage
@@ -274,6 +275,9 @@ def build_parser() -> argparse.ArgumentParser:
     usage = sub.add_parser("usage", help="show usage statistics")
     usage.add_argument("--json", action="store_true")
     usage.add_argument("--since", type=positive_int, metavar="DAYS", help="limit to last N days")
+
+    routes = sub.add_parser("routes", help="show the routing table: each role and its models")
+    routes.add_argument("--json", action="store_true")
 
     inspect = sub.add_parser("inspect", help="print a bounded prefix of one file")
     inspect.add_argument("path", type=Path)
@@ -625,9 +629,9 @@ def _load_config(args: argparse.Namespace, config_path: Path) -> Config | None:
     try:
         config = load_config(config_path)
     except ConfigError as exc:
-        # A malformed [budget] table is the only fatal config error.
-        # Proceeding would run uncapped, which is what it was written to
-        # prevent, so refuse rather than warn.
+        # A malformed [budget] or [routes] table, or a file that cannot be
+        # parsed, is fatal. Proceeding would run uncapped, or with a model
+        # nobody chose, so refuse rather than warn.
         if getattr(args, "json", False):
             _setup_error(args, _error_text(str(exc), ""))
         else:
@@ -869,6 +873,24 @@ def _refused(
     return None
 
 
+def _routes(args: argparse.Namespace, config: Config, final: Final) -> int:
+    """Print the routing table in effect. Sends nothing and needs no key."""
+    try:
+        routes = effective_routes(config.routes)
+    except (RouteError, OSError, ValueError) as exc:
+        # The table shipped with the package could not be read, so the
+        # installation is damaged. The config's own table was checked when
+        # the config loaded.
+        final.code = int(ExitCode.ERROR)
+        return _setup_error(args, f"the packaged routing table could not be read: {exc}")
+    final.code = int(ExitCode.OK)
+    if args.json:
+        print(json.dumps(routes_json(routes), indent=2))
+    else:
+        print(format_routes(routes))
+    return int(ExitCode.OK)
+
+
 async def _models(
     client: httpx.AsyncClient,
     args: argparse.Namespace,
@@ -1050,6 +1072,8 @@ async def _dispatch(
         return _record(args, config, final)
     if args.command == "usage":
         return _usage(args, config, final)
+    if args.command == "routes":
+        return _routes(args, config, final)
 
     if args.command in SPENDING_COMMANDS:
         # Charge any map run that died without writing its ledger event,
