@@ -14,6 +14,7 @@ from enmaas_cli.checks import (
     NO_CHECKS,
     AnswerTooLongError,
     Checks,
+    EmptyAnswerError,
     MissingTextError,
     TruncatedAnswerError,
     check_answer,
@@ -37,7 +38,12 @@ def test_no_checks_passes_any_answer() -> None:
 
 @pytest.mark.parametrize(
     "checks",
-    [Checks(max_chars=1), Checks(require_text=("a",)), Checks(truncation=True)],
+    [
+        Checks(max_chars=1),
+        Checks(require_text=("a",)),
+        Checks(truncation=True),
+        Checks(nonempty=True),
+    ],
 )
 def test_each_check_counts_as_a_check(checks: Checks) -> None:
     assert checks.any
@@ -45,7 +51,12 @@ def test_each_check_counts_as_a_check(checks: Checks) -> None:
 
 def test_every_failure_is_a_validation_error() -> None:
     """So each place that fails an answer on a schema fails it on these too."""
-    for failure in (TruncatedAnswerError, AnswerTooLongError, MissingTextError):
+    for failure in (
+        TruncatedAnswerError,
+        EmptyAnswerError,
+        AnswerTooLongError,
+        MissingTextError,
+    ):
         assert issubclass(failure, ValidationError)
 
 
@@ -120,6 +131,17 @@ def test_a_cut_short_answer_fails_only_when_truncation_is_checked(stop: str) -> 
 @pytest.mark.parametrize("stop", ["stop", "end_turn", None])
 def test_a_complete_answer_passes_the_truncation_check(stop: str | None) -> None:
     check_answer("whole", Checks(truncation=True), stop=stop)
+
+
+@pytest.mark.parametrize("answer", ["", " ", "\n\t \n"])
+def test_an_empty_answer_fails_only_when_nonempty_is_checked(answer: str) -> None:
+    check_answer(answer, NO_CHECKS)
+    with pytest.raises(EmptyAnswerError, match="answer is empty"):
+        check_answer(answer, Checks(nonempty=True))
+
+
+def test_an_answer_with_text_passes_the_nonempty_check() -> None:
+    check_answer(" x ", Checks(nonempty=True))
 
 
 def test_truncation_is_reported_before_a_text_the_answer_never_reached() -> None:

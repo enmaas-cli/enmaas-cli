@@ -91,9 +91,9 @@ The command sends no request and needs no key and no gateway URL. Values that
 come from the config are printed with every character that cannot be printed
 replaced, so they cannot act on the terminal.
 
-This version only reads and reports the table. `ask` and `map` do not use it
-yet: they still take the model from `-m` or `default_model`. See
-[Routes](#routes) for how to define a role.
+`ask --role NAME` runs a role from this table. See [Roles](#roles). `map` does
+not use the table yet: it still takes the model from `-m` or `default_model`.
+See [Routes](#routes) for how to define a role.
 
 ### Inspect an answer
 
@@ -158,6 +158,8 @@ These go before the subcommand: `enmaas --key-file PATH models`.
   it reads. See [Known limits](../CHANGELOG.md#known-limits).
 - `--save-thinking`: Save reasoning tokens to a separate file (when available).
 - `--retries N`: Number of retries on transient failures. Defaults to 3.
+- `--role NAME`: Run a role from the routing table in place of naming a model. Cannot be combined with `-m`. See [Roles](#roles).
+- `--allow-paid`: With `--role`, also use a model that is not known to be free. Refused without `--role`.
 
 If no prompt is given via `-p` or `--prompt-file`, stdin is read.
 
@@ -215,6 +217,97 @@ The usage ledger records the `error_kind` of an `ask` that fails a check as
 
 A check shows that an answer has the right shape. It does not show that the
 answer is correct.
+
+## Roles
+
+```bash
+enmaas ask --role review-code -f change.diff -p "Review this diff for defects."
+```
+
+A role names a kind of work. `ask --role NAME` takes the role's models from the
+[routing table](#show-the-routing-table) and tries them in order, cheapest
+first, until an answer passes. All of it happens inside the one command, so the
+caller gets one receipt and one exit code. A role with one model tries that
+model only.
+
+An answer passes when the reply arrived, the answer is not empty, the reply did
+not stop at the token limit, and the answer meets every check the command was
+given: `--schema`, `--max-answer-chars` and `--require-text`. Under a role an
+empty answer and a cut-short answer both fail. Without a role they are kept, as
+before.
+
+A role can require checks. A command that leaves one out is refused before any
+request, with exit code 1 and the name of the missing flag. A role with more
+than one model always requires at least one, because a second model only helps
+when a wrong answer from the first can be detected.
+
+**When the next model is tried.** After a failed check, an empty or cut-short
+answer, a reply that holds no usable answer, or a request the gateway failed
+after `--retries`. A gateway timeout counts: how long a model takes differs by
+model, so each one may wait up to the gateway's ceiling of about 300 seconds.
+
+**When the command stops at once.** The gateway refused the key (status 401 or
+403), the answer file could not be written, an internal error occurred, or a
+stop signal arrived. None of these would go differently on another model.
+
+**Spend.** A model is used only when it is known to be free: a `rits/*` model,
+or one with a configured price of zero. Any other model in the ladder is
+skipped, and the receipt says so. `--allow-paid` uses those models too. A role
+with no model that may be used sends nothing and exits 1. The rolling
+[`[budget]`](#rolling-token-budget) is checked again before each model after
+the first, so a ceiling crossed partway stops the command with exit code 3.
+
+**The answer file.** It holds the answer that passed. When every model fails,
+it holds the last model's answer if that answer arrived and failed a check, so
+it can be inspected. An answer from an earlier model that failed is never
+written.
+
+The receipt adds a `role` line with the place of the model it reports, and one
+`tried` line for each other model:
+
+```
+enmaas ask ok
+  role      extract  (rung 2 of 2)
+  tried     rits/deepseek-ai/DeepSeek-V4.1-Flash-1017: ValidationError
+  model     rits/zai-org/glm-5-3  (openai dialect)
+  output    /home/user/.local/state/enmaas/runs/2026-12-04T10-01-27-cfa2/response.md  (18 B)
+  tokens    in 21   out 6
+  elapsed   3.2s
+  preview   {"answer": "Paris"}
+```
+
+A `tried` line gives the name of the failure and never its message. The
+`tokens` line covers the reported model only. Each model that was sent a
+request has its own row in the [usage ledger](#usage-ledger), in the format the
+ledger always had, so `enmaas usage` counts every one.
+
+`--dialect`, `--thinking`, `--max-tokens` and `--timeout` apply to every model
+tried. Without `--dialect` and `--thinking`, each model gets its own dialect and
+its own reasoning default.
+
+A passing answer has the right shape. It is not proved correct. For work where a
+wrong answer looks like a right one, use a role with one model that has been
+measured on that work.
+
+### Routing outcomes
+
+Each model a role sends a request to adds one row to `routing.jsonl`, beside the
+usage ledger in `$XDG_STATE_HOME/enmaas/runs/` (default
+`~/.local/state/enmaas/runs/`):
+
+```json
+{"timestamp": "2026-12-04T10:01:27.123456+00:00", "command": "ask", "role": "extract", "rung": 1, "model": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "outcome": "ValidationError"}
+```
+
+`outcome` is `ok` or the name of the failure. A row holds no prompt, no answer
+and no path. The file is created private to its owner, and a link or anything
+else that is not a regular file at its path is refused, as for the ledger.
+`ENMAAS_NO_USAGE_LOG` turns it off together with the ledger.
+
+It is a separate file so that the usage ledger keeps its format. A budget reads
+the ledger, and an older enmaas refuses a ledger row with a field it does not
+know. Nothing reads `routing.jsonl` to make a decision, so a row that cannot be
+written is a warning on stderr and the command's result stands.
 
 ## Model selection
 
@@ -307,6 +400,22 @@ or without `--json`. Both exit 1. They are listed under
 | `elapsed` | number | Seconds from the request to the result |
 | `replaced` | integer | Characters that could not be encoded and became U+FFFD |
 | `error` | string or null | Why it failed, with the key removed; null on success |
+
+### The `ask` object under `--role`
+
+With `--role`, the `ask` object holds every field above and these. `model`,
+`dialect`, `tokens` and `elapsed` describe the model in `rung`. A budget refusal
+between two models prints [the refusal object](#the-refusal-object) instead.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `role` | string | The role that ran |
+| `rung` | integer | The place in the role's ladder of the model this object reports, from 1 |
+| `rungs` | integer | How many models the role's ladder holds |
+| `attempts` | list | One entry per model in the ladder that was tried or skipped. Skipped models come first, then the tried ones in order |
+| `attempts[].rung` | integer | The model's place in the ladder, from 1 |
+| `attempts[].model` | string | The model id |
+| `attempts[].outcome` | string | `ok`, `skipped-paid` for a model that was not used because it is not known to be free, or the name of the failure |
 
 ### The `map` object
 
@@ -541,8 +650,8 @@ like a right one, give the role one model.
 is. Every command that reads the config exits 1 and names the problem. A role
 that was dropped with a warning would send work to a model nobody chose.
 
-This version reads and reports the table only. Nothing selects a model from it
-yet, and the checks named in `require` are not yet applied.
+`ask --role` runs a role and refuses to start without the checks in its
+`require`. See [Roles](#roles). `map` does not use the table yet.
 
 ### Rolling token budget
 

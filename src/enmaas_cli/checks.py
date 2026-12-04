@@ -30,6 +30,10 @@ class TruncatedAnswerError(ValidationError):
     """The reply stopped at its token limit, so the answer is cut short."""
 
 
+class EmptyAnswerError(ValidationError):
+    """The answer holds no text, or only whitespace."""
+
+
 class AnswerTooLongError(ValidationError):
     """The answer holds more characters than the caller allowed."""
 
@@ -45,16 +49,24 @@ class Checks:
     `max_chars` counts characters, not bytes. `require_text` is matched
     literally and with case: no pattern syntax. `truncation` fails an answer
     whose reply stopped at the token limit; without it, such an answer is
-    kept and the receipt carries a warning.
+    kept and the receipt carries a warning. `nonempty` fails an answer with
+    no text or only whitespace; without it, such an answer is kept as an
+    empty file.
     """
 
     max_chars: int | None = None
     require_text: tuple[str, ...] = ()
     truncation: bool = False
+    nonempty: bool = False
 
     @property
     def any(self) -> bool:
-        return self.max_chars is not None or bool(self.require_text) or self.truncation
+        return (
+            self.max_chars is not None
+            or bool(self.require_text)
+            or self.truncation
+            or self.nonempty
+        )
 
 
 NO_CHECKS = Checks()
@@ -75,6 +87,8 @@ def check_answer(text: str, checks: Checks, *, stop: str | None = None, key: str
     """
     if checks.truncation and stop in TRUNCATED_STOPS:
         raise TruncatedAnswerError(f"answer was cut short at the token limit ({stop})")
+    if checks.nonempty and not text.strip():
+        raise EmptyAnswerError("answer is empty")
     if checks.max_chars is not None and len(text) > checks.max_chars:
         raise AnswerTooLongError(
             f"answer is {len(text):,} characters, over the limit of {checks.max_chars:,}"
