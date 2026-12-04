@@ -18,6 +18,7 @@ import httpx
 from .auth import redact
 from .batching import PER_ITEM_MARKER, build_batch_prompt, split_batch_response, split_template
 from .budget import TokenBudget, charge_from_rows, metered
+from .checks import NO_CHECKS, Checks, check_answer
 from .client import CallSettings, call
 from .dialect import (
     DEFAULT_MAX_TOKENS,
@@ -388,6 +389,7 @@ class MapJob:
     token_budget: int | None = None
     rolling_budget: TokenBudget | None = None
     run_id: str | None = None
+    checks: Checks = NO_CHECKS
 
 
 @dataclass
@@ -533,6 +535,7 @@ async def send_single(
         usage = completion.usage
         if plan.schema is not None:
             validate_against_schema(completion.text, plan.schema, key=settings.key)
+        check_answer(completion.text, plan.job.checks, stop=completion.stop, key=settings.key)
         path = plan.job.outdir / f"{item_id}.md"
         write_output(path, completion.text)
     except (CallError, ValidationError, OSError) as exc:
@@ -578,6 +581,8 @@ def _batch_item(
     try:
         if plan.schema is not None:
             validate_against_schema(text, plan.schema, key=key)
+        # No stop reason: it belongs to the whole reply, not to this item.
+        check_answer(text, plan.job.checks, key=key)
         path = plan.job.outdir / f"{item_id}.md"
         write_output(path, text)
     except (ValidationError, OSError) as exc:
@@ -916,6 +921,7 @@ async def run_map(
     token_budget: int | None = None,
     rolling_budget: TokenBudget | None = None,
     run_id: str | None = None,
+    checks: Checks = NO_CHECKS,
 ) -> MapOutcome:
     """run_job with its settings and job given as keyword arguments."""
     settings = CallSettings(base_url=base_url, key=key, timeout=timeout, retries=retries)
@@ -935,5 +941,6 @@ async def run_map(
         token_budget=token_budget,
         rolling_budget=rolling_budget,
         run_id=run_id,
+        checks=checks,
     )
     return await run_job(client, settings, job)

@@ -138,6 +138,8 @@ These go before the subcommand: `enmaas --key-file PATH models`.
 - `-m, --model MODEL`: The model to use. Optional; without it the configured `default_model` applies and the receipt says `(default)`.
 - `--schema PATH`: Constrain the answer to this JSON Schema. Validated locally on both dialects. Every `$ref`, `$dynamicRef` and `$recursiveRef` must point inside the file, so it starts with `#`; enmaas never fetches a schema. A file nested more than 100 levels deep is refused. See [Structured output](../skills/enmaas/SKILL.md#structured-output).
 - `--schema-name NAME`: The name sent with the schema. Defaults to `StructuredOutput`. `ask` and unbatched `map` send the schema and its name with the request; batched `map` keeps the schema local and validates each answer after the reply is split.
+- `--max-answer-chars N`: Fail an answer longer than N characters. Must be positive. See [Answer checks](#answer-checks).
+- `--require-text TEXT`: Fail an answer that does not contain TEXT. Repeat the flag to require several texts. See [Answer checks](#answer-checks).
 - `--json`: Print exactly one JSON object on stdout in place of the receipt: a result, a refusal or an error. This does not hold for an argument error, which prints plain text, or for a config file that is not valid UTF-8, which prints a Python traceback. See [JSON output](#json-output).
 - `--dialect {anthropic,openai}`: Override dialect selection. By default, the dialect is inferred from the model name.
 - `--max-tokens N`: Maximum output tokens. Must be positive.
@@ -171,6 +173,48 @@ If no prompt is given via `-p` or `--prompt-file`, stdin is read.
 - `--token-budget N`: Stop the run once it has spent N metered tokens. Different from `--max-tokens`, which caps the output of one request. See [Token budget](#token-budget).
 
 In a batched `map` run, `--max-tokens` is multiplied by the number of items in the group, so `--max-tokens 100` with ten items sends a ceiling of 1,000 for that request.
+
+## Answer checks
+
+Two flags on `ask` and `map` fail an answer for a reason a program can test.
+Neither sends anything to the model: the checks run on the answer after the
+reply arrives.
+
+- `--max-answer-chars N` fails an answer of more than N characters. It counts
+  characters, not bytes or tokens. It is not `--max-tokens`: that one cuts the
+  answer off at the limit, and this one rejects an answer that is too long. Use
+  it when the prompt asks for a short answer and a long one is of no use, for
+  example to keep an answer within what `inspect` prints.
+- `--require-text TEXT` fails an answer that does not contain TEXT. The text is
+  matched literally and with case. It is not a pattern. Use it when the prompt
+  asks for a fixed marker, such as a line that starts with `VERDICT:`. An empty
+  TEXT is refused.
+
+A failed check is handled as a failed `--schema` check is. `ask` exits 1, and
+the answer is still written to the output path so it can be inspected. `map`
+marks the item failed and writes no answer file for it, so `--resume` sends it
+again. A failed item counts toward the [circuit breaker](#circuit-breaker). The
+reply was billed, so its tokens are charged and recorded.
+
+With `--schema` and these flags together, the schema is checked first. In a
+batched `map` each item's answer is checked on its own after the reply is split.
+
+The error names the check and never quotes the answer:
+
+```
+answer is 2,345 characters, over the limit of 2,000
+answer does not contain the required text 'VERDICT:'
+```
+
+The required text in the second message comes from the flag. It is cut to 60
+characters and printed inert, with any copy of the key replaced.
+
+The usage ledger records the `error_kind` of an `ask` that fails a check as
+`AnswerTooLongError` or `MissingTextError`. A schema failure is still
+`ValidationError`.
+
+A check shows that an answer has the right shape. It does not show that the
+answer is correct.
 
 ## Model selection
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from .auth import error_text, printable
+from .checks import NO_CHECKS, Checks, check_answer
 from .client import CallSettings, call
 from .dialect import (
     DEFAULT_MAX_TOKENS,
@@ -96,6 +97,7 @@ async def send_ask(
     schema_file: Path | None = None,
     schema_name: str | None = None,
     model_defaulted: bool = False,
+    checks: Checks = NO_CHECKS,
 ) -> AskResult:
     """Send one prompt, write the answer and report the result."""
     key = settings.key
@@ -163,9 +165,11 @@ async def send_ask(
     # here on still returns a result that carries the usage, so the ledger
     # event is written. CancelledError is not an Exception and passes through.
     try:
-        if schema is not None:
+        if schema is not None or checks.any:
             try:
-                validate_against_schema(completion.text, schema, key=key)
+                if schema is not None:
+                    validate_against_schema(completion.text, schema, key=key)
+                check_answer(completion.text, checks, stop=completion.stop, key=key)
             except ValidationError as exc:
                 elapsed = time.monotonic() - started
                 error_msg = error_text(str(exc), key, terminal=False)
@@ -173,7 +177,7 @@ async def send_ask(
                 write_output(path, completion.text)
                 # The altered response is still written to disk above, so the
                 # repair has to be reported even on the failure path. Without
-                # this, a schema error would be the only thing mentioned while
+                # this, the failed check would be the only thing mentioned while
                 # the saved file silently differs from what the model sent.
                 repaired = (
                     f"\n  warning   {completion.replaced} character(s) could not be "
@@ -196,7 +200,9 @@ async def send_ask(
                     elapsed=elapsed,
                     error=error_msg,
                     usage=completion.usage,
-                    error_kind="ValidationError",
+                    # The class name says which check failed. A schema
+                    # failure is ValidationError itself, as it always was.
+                    error_kind=type(exc).__name__,
                 )
 
         elapsed = time.monotonic() - started
@@ -268,6 +274,7 @@ async def run_ask(
     schema_file: Path | None = None,
     schema_name: str | None = None,
     model_defaulted: bool = False,
+    checks: Checks = NO_CHECKS,
 ) -> AskResult:
     """send_ask with its gateway settings given as keyword arguments."""
     return await send_ask(
@@ -285,4 +292,5 @@ async def run_ask(
         schema_file=schema_file,
         schema_name=schema_name,
         model_defaulted=model_defaulted,
+        checks=checks,
     )

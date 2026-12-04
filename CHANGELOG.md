@@ -13,6 +13,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
   one. The new `enmaas routes` command prints the table in effect, as text or
   with `--json`. It sends no request and needs no key. This release only reads
   and reports the table: `ask` and `map` do not select a model from it yet.
+- Two answer checks on `ask` and `map`. `--max-answer-chars N` fails an answer
+  of more than N characters. `--require-text TEXT` fails an answer that does not
+  contain TEXT, matched literally, and can be repeated. A failed check is
+  handled as a failed `--schema` check is: `ask` exits 1 and `map` marks the
+  item failed. The usage ledger can record `AnswerTooLongError` and
+  `MissingTextError` as the `error_kind` of an `ask`.
 
 ### Changed
 
