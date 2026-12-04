@@ -220,3 +220,52 @@ def test_the_role_table_matches_what_a_role_adds_to_the_ask_object(
         "### The `ask` object under `--role`"
     )
     assert documented == _paths(obj)
+
+
+def test_the_map_role_table_matches_what_a_role_adds_to_the_map_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One item fails the first model, so the object holds a failure kind."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("ENMAAS_KEY", "sk-reference-key")
+    monkeypatch.setenv("ENMAAS_BASE_URL", "https://gw.example.test")
+    first = "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[routes.verdict]\nladder = ["{first}", "{MODEL}"]\nrequire = ["anchor"]\n'
+        "[budget]\nwindow_days = 30\ntokens = 1000000\n",
+        encoding="utf-8",
+    )
+    items = tmp_path / "items.jsonl"
+    items.write_text('{"id": "one", "text": "t"}\n', encoding="utf-8")
+    template = tmp_path / "template.txt"
+    template.write_text("ITEM {text}", encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        # The second model fails too, so the object also holds a failure.
+        body = {
+            "choices": [{"finish_reason": "stop", "message": {"content": "no marker"}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+        return httpx.Response(200, json=body)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(transport=httpx.MockTransport(handler)),
+    )
+    argv = ["--config", str(config), "map", "--role", "verdict", "--items", str(items)]
+    argv += ["--template", str(template), "--outdir", str(tmp_path / "out"), "--json"]
+    assert main([*argv, "--require-text", "VERDICT:", "--token-budget", "1000"]) == 2
+    obj = json.loads(capsys.readouterr().out)
+    # Both budgets, a failure and a failure kind, so every nested field is present.
+    assert obj["attempts"][0]["failure_kinds"]
+    assert obj["failures"]
+    assert obj["budget"]["per_run"] is not None
+    assert obj["budget"]["rolling"] is not None
+    documented = _documented("### The `map` object") | _documented(
+        "### The `map` object under `--role`"
+    )
+    assert documented == _paths(obj)

@@ -19,12 +19,19 @@ and versions follow [Semantic Versioning](https://semver.org/).
   when the gateway refuses the key. A model that is not known to be free is
   skipped unless `--allow-paid` is passed. The rolling budget is checked again
   before each model after the first. The receipt and the `--json` object name
-  the role and every model tried. `--role` cannot be combined with `-m`. `map`
-  does not take `--role` yet.
+  the role and every model tried. `--role` cannot be combined with `-m`.
+- `map --role NAME`. An item that fails is sent again inside the same run:
+  alone to the same model when the run batches, then alone to each later model
+  of the role. The circuit breaker counts each of those passes on its own, and
+  a trip on a pass that is not the last sends the remaining items to the next
+  pass instead of stopping the run. An item is counted once, by its last
+  result. Each item row in `results.jsonl` names its `model` and `rung`. The
+  usage ledger gets one row per model that was sent a request. `--resume`
+  starts a failed item again at the first model.
 - An outcomes log, `routing.jsonl`, beside the usage ledger. Each model a role
   sends a request to adds one row: the role, the model, its place in the
-  ladder, and `ok` or the name of the failure. The usage ledger keeps its
-  format, with one row per model.
+  ladder, and how it ended. A `map` row also holds the counts of the items the
+  model was sent. The usage ledger keeps its format, with one row per model.
 - Two answer checks on `ask` and `map`. `--max-answer-chars N` fails an answer
   of more than N characters. `--require-text TEXT` fails an answer that does not
   contain TEXT, matched literally, and can be repeated. A failed check is

@@ -11,7 +11,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import httpx
 
@@ -30,6 +30,7 @@ from .dialect import (
 )
 from .errors import CallError, where
 from .outputs import make_file_private, protect, write_output
+from .routing import moves_up
 from .schema import ValidationError, load_schema, validate_against_schema
 from .tokens import MAX_RECORDED, Usage
 
@@ -309,6 +310,44 @@ def resume_skips(outdir: Path) -> set[str]:
     return skips
 
 
+@dataclass(frozen=True)
+class Rung:
+    """One model of a role's ladder, with how a request to it is sent."""
+
+    # The model's place in the role's whole ladder, from 1.
+    number: int
+    model: str
+    thinking: bool
+    # A dialect forced by the flag or the config. None lets the model decide.
+    dialect: Dialect | None
+
+
+@dataclass(frozen=True)
+class RungOutcome:
+    """What one rung of a role did in one run.
+
+    An item is counted once per rung, by its last row on that rung: an item
+    a batched request failed and a single request then answered is ok here.
+    The token counts and the charge cover every request the rung sent.
+    """
+
+    number: int
+    model: str
+    dialect: Dialect
+    items: int
+    ok: int
+    failed: int
+    # Failure class name to the number of items that ended the rung with it.
+    failures: dict[str, int]
+    requests: int
+    input_tokens: int
+    cached_tokens: int
+    output_tokens: int
+    reasoning_tokens: int
+    charged: int
+    elapsed: float
+
+
 @dataclass
 class MapOutcome:
     ok: int
@@ -357,6 +396,9 @@ class MapOutcome:
     internal_errors: int = 0
     # Why the index could not be written, when abort_reason is "index".
     index_error: str | None = None
+    # One entry per rung that was reached, in ladder order. Empty for a run
+    # without a role.
+    rungs: list[RungOutcome] = field(default_factory=list)
 
     @property
     def exit_code(self) -> int:
@@ -390,6 +432,10 @@ class MapJob:
     rolling_budget: TokenBudget | None = None
     run_id: str | None = None
     checks: Checks = NO_CHECKS
+    # The models a role may use, in order. Empty for a run without a role.
+    # With a role, `model`, `thinking` and `dialect` above are the first
+    # rung's.
+    rungs: tuple[Rung, ...] = ()
 
 
 @dataclass
@@ -432,6 +478,30 @@ class Tally:
         self.internal += result.internal
 
 
+class FailNote(NamedTuple):
+    """Why one item failed, for a caller that may send it again.
+
+    `kind` is the class name of the failure, never its message. `movable`
+    is True when another attempt could avoid the failure: a failed check, a
+    missing or unusable answer, or a request the gateway failed. It is False
+    when the gateway refused the key, a file could not be written, or the
+    error was one no handler expected.
+    """
+
+    kind: str
+    movable: bool
+    internal: bool = False
+
+
+_INTERNAL = "InternalError"
+
+
+def _note(exc: BaseException) -> FailNote:
+    """The note for a failure a handler expected."""
+    kind = type(exc).__name__
+    return FailNote(kind, moves_up(kind, getattr(exc, "status", None)))
+
+
 @dataclass(frozen=True)
 class SendResult:
     """What one request produced, ready to be recorded.
@@ -440,12 +510,14 @@ class SendResult:
     the reply reported, or None when no reply arrived. `charge` is the
     metered cost of the request, failures included.
     `internal` counts the rows failed by an error no handler expected.
+    `notes` holds a FailNote for each failed item, by id.
     """
 
     rows: list[dict[str, Any]]
     usage: Usage | None
     charge: int
     internal: int = 0
+    notes: dict[str, FailNote] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -462,6 +534,10 @@ class _Plan:
     schema: dict[str, Any] | None
     dialect: Dialect
     max_tokens: int
+    # Keys added to every item row this plan writes. Empty without a role,
+    # so those rows keep the keys they always had. With a role it names the
+    # rung and its model.
+    tag: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -482,12 +558,19 @@ class _RunState:
     index_error: str | None = None
 
 
-def _error_row(item_id: str, message: str) -> dict[str, Any]:
-    return {"id": item_id, "status": "error", "path": None, "tokens": None, "error": message}
+def _error_row(item_id: str, message: str, tag: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": item_id,
+        "status": "error",
+        "path": None,
+        "tokens": None,
+        "error": message,
+        **tag,
+    }
 
 
 def _failed(
-    ids: list[str], message: str, usage: Usage | None, *, internal: bool = False
+    plan: _Plan, ids: list[str], message: str, usage: Usage | None, note: FailNote
 ) -> SendResult:
     """A request that failed as a whole. Every item in it fails with its message.
 
@@ -496,10 +579,11 @@ def _failed(
     charged.
     """
     return SendResult(
-        rows=[_error_row(item_id, message) for item_id in ids],
+        rows=[_error_row(item_id, message, plan.tag) for item_id in ids],
         usage=usage,
         charge=metered(usage) if usage is not None else 0,
-        internal=len(ids) if internal else 0,
+        internal=len(ids) if note.internal else 0,
+        notes=dict.fromkeys(ids, note),
     )
 
 
@@ -544,12 +628,18 @@ async def send_single(
             # reasoning that ate the budget and returned nothing. Count
             # what the reply reported.
             usage = exc.usage
-        return _failed([item_id], redact(str(exc), settings.key), usage)
+        return _failed(plan, [item_id], redact(str(exc), settings.key), usage, _note(exc))
     except Exception as exc:
         # One unexpected error fails this item only, so the rest of the run
         # and its charge rows survive. `usage` keeps what it held when the
         # error was raised.
-        return _failed([item_id], _internal_message(exc), usage, internal=True)
+        return _failed(
+            plan,
+            [item_id],
+            _internal_message(exc),
+            usage,
+            FailNote(_INTERNAL, movable=False, internal=True),
+        )
     row = {
         "id": item_id,
         "status": "ok",
@@ -563,21 +653,25 @@ async def send_single(
         # would leave no trace.
         **({"replaced": completion.replaced} if completion.replaced else {}),
         "error": None,
+        **plan.tag,
     }
     return SendResult(rows=[row], usage=usage, charge=metered(completion.usage))
 
 
 def _batch_item(
     plan: _Plan, item_id: str, text: str | None, *, size: int, replaced: int, key: str
-) -> tuple[dict[str, Any], bool]:
+) -> tuple[dict[str, Any], FailNote | None]:
     """Check and write one answer of a batched reply.
 
-    Returns the item's row and whether it failed on an unexpected error.
+    Returns the item's row, and a note when it failed.
     """
     if text is None:
         # Not ok. A missing output file that nothing flags would be skipped
         # forever by --resume.
-        return _error_row(item_id, f"no answer for {item_id} in the batched reply"), False
+        return (
+            _error_row(item_id, f"no answer for {item_id} in the batched reply", plan.tag),
+            FailNote("MissingAnswer", movable=True),
+        )
     try:
         if plan.schema is not None:
             validate_against_schema(text, plan.schema, key=key)
@@ -586,9 +680,12 @@ def _batch_item(
         path = plan.job.outdir / f"{item_id}.md"
         write_output(path, text)
     except (ValidationError, OSError) as exc:
-        return _error_row(item_id, redact(str(exc), key)), False
+        return _error_row(item_id, redact(str(exc), key), plan.tag), _note(exc)
     except Exception as exc:
-        return _error_row(item_id, _internal_message(exc)), True
+        return (
+            _error_row(item_id, _internal_message(exc), plan.tag),
+            FailNote(_INTERNAL, movable=False, internal=True),
+        )
     row = {
         "id": item_id,
         "status": "ok",
@@ -600,8 +697,9 @@ def _batch_item(
         # attributed to a single item.
         **({"replaced_in_request": replaced} if replaced else {}),
         "error": None,
+        **plan.tag,
     }
-    return row, False
+    return row, None
 
 
 async def send_batch(
@@ -638,15 +736,21 @@ async def send_batch(
     except (CallError, ValidationError, OSError) as exc:
         if isinstance(exc, CallError):
             usage = exc.usage
-        return _failed(ids, redact(str(exc), settings.key), usage)
+        return _failed(plan, ids, redact(str(exc), settings.key), usage, _note(exc))
     except Exception as exc:
         # An unexpected error fails this group only. `usage` keeps what it
         # held when the error was raised.
-        return _failed(ids, _internal_message(exc), usage, internal=True)
+        return _failed(
+            plan,
+            ids,
+            _internal_message(exc),
+            usage,
+            FailNote(_INTERNAL, movable=False, internal=True),
+        )
     rows: list[dict[str, Any]] = []
-    internal = 0
+    notes: dict[str, FailNote] = {}
     for item_id in ids:
-        row, unexpected = _batch_item(
+        row, note = _batch_item(
             plan,
             item_id,
             answers.get(item_id),
@@ -655,8 +759,15 @@ async def send_batch(
             key=settings.key,
         )
         rows.append(row)
-        internal += int(unexpected)
-    return SendResult(rows=rows, usage=usage, charge=metered(completion.usage), internal=internal)
+        if note is not None:
+            notes[item_id] = note
+    return SendResult(
+        rows=rows,
+        usage=usage,
+        charge=metered(completion.usage),
+        internal=sum(1 for note in notes.values() if note.internal),
+        notes=notes,
+    )
 
 
 def _index_failed(run: _RunState, exc: OSError, charge: int) -> None:
@@ -821,13 +932,26 @@ def _start(job: MapJob, key: str, prior_spend: int) -> _RunState:
 async def _schedule(
     client: httpx.AsyncClient, settings: CallSettings, plan: _Plan, run: _RunState
 ) -> None:
-    """Send every pending item, at most `concurrency` requests at a time.
+    """Send every pending item, at most `concurrency` requests at a time."""
+    await send_stage(client, settings, plan, run, plan.pending, plan.batch)
 
-    The send mode comes from the run's batch setting, never from the size
-    of a group: a last group of one in a batched run is still batched.
+
+async def send_stage(
+    client: httpx.AsyncClient,
+    settings: CallSettings,
+    plan: _Plan,
+    run: _RunState,
+    pending: list[dict[str, Any]],
+    size: int,
+    sent: list[SendResult] | None = None,
+) -> None:
+    """Send `pending` in groups of `size`, at most `concurrency` requests at a time.
+
+    The send mode comes from `size`, never from the size of a group: a last
+    group of one in a batched stage is still batched. Each result is added
+    to `sent`, when given, before it is recorded.
     """
     semaphore = asyncio.Semaphore(plan.job.concurrency)
-    size = plan.batch
 
     async def send(group: list[dict[str, Any]]) -> None:
         async with semaphore:
@@ -838,12 +962,14 @@ async def _schedule(
                 result = await send_batch(client, settings, plan, group)
             else:
                 result = await send_single(client, settings, plan, group[0])
+            if sent is not None:
+                sent.append(result)
             record(run, result)
 
     if size > 1:
-        groups = [plan.pending[n : n + size] for n in range(0, len(plan.pending), size)]
+        groups = [pending[n : n + size] for n in range(0, len(pending), size)]
     else:
-        groups = [[item] for item in plan.pending]
+        groups = [[item] for item in pending]
     try:
         await asyncio.gather(*(send(group) for group in groups))
     except asyncio.CancelledError:

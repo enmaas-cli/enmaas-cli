@@ -18,7 +18,7 @@ import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .auth import printable
 from .checks import Checks
@@ -26,11 +26,20 @@ from .pricing import ModelPrice, price_for
 from .routes import Route, effective_routes
 from .usage import MAX_TEXT_CHARS, NotRegularFile, _is_disabled, _open_for_append
 
+if TYPE_CHECKING:  # pragma: no cover
+    # Types only: runner imports this module.
+    from .runner import RungOutcome
+
 ROUTING_FILE = "routing.jsonl"
 
 OUTCOME_OK = "ok"
 # A rung that was not tried because its model is not known to be free.
 OUTCOME_SKIPPED = "skipped-paid"
+# How a rung of a `map` run ended: some of its items failed, all of them
+# failed, or the run never sent it an item.
+OUTCOME_PARTIAL = "partial"
+OUTCOME_FAILED = "failed"
+OUTCOME_NOT_USED = "not-used"
 
 # The flag that supplies each content check a role can require.
 _CHECK_FLAGS = {
@@ -212,8 +221,95 @@ def routing_json(ladder: Ladder, attempts: list[Attempt]) -> dict[str, Any]:
     }
 
 
-def write_attempt(path: Path, *, command: str, role: str, attempt: Attempt) -> str | None:
+def rung_outcome(rung: RungOutcome) -> str:
+    """How one rung of a `map` run ended, from its item counts."""
+    if not rung.failed:
+        return OUTCOME_OK
+    return OUTCOME_PARTIAL if rung.ok else OUTCOME_FAILED
+
+
+def _map_attempts(
+    ladder: Ladder, rungs: list[RungOutcome]
+) -> list[tuple[Attempt, RungOutcome | None]]:
+    """Every rung of the role's ladder, in ladder order, with what it did when it ran."""
+    ran = {rung.number: rung for rung in rungs}
+    models = {attempt.rung: attempt.model for attempt in ladder.skipped} | dict(ladder.rungs)
+    skipped = {attempt.rung for attempt in ladder.skipped}
+    attempts: list[tuple[Attempt, RungOutcome | None]] = []
+    for number in sorted(models):
+        rung = ran.get(number)
+        if rung is not None:
+            outcome = rung_outcome(rung)
+        else:
+            outcome = OUTCOME_SKIPPED if number in skipped else OUTCOME_NOT_USED
+        attempts.append((Attempt(number, models[number], outcome), rung))
+    return attempts
+
+
+def map_routing_lines(ladder: Ladder, rungs: list[RungOutcome]) -> list[str]:
+    """The receipt lines for a `map` run with a role: the role, then one line per rung."""
+    lines = [f"  role      {ladder.role}"]
+    for attempt, rung in _map_attempts(ladder, rungs):
+        if rung is not None:
+            did = f"{rung.items} sent, {rung.ok} ok, {rung.failed} failed"
+        elif attempt.outcome == OUTCOME_SKIPPED:
+            did = "skipped, not known to be free (pass --allow-paid)"
+        else:
+            did = "not used"
+        lines.append(f"  rung {attempt.rung:<4} {printable(attempt.model)}: {did}")
+    return lines
+
+
+def map_routing_json(ladder: Ladder, rungs: list[RungOutcome]) -> dict[str, Any]:
+    """The fields a role adds to the `map --json` object."""
+    return {
+        "role": ladder.role,
+        "rungs": ladder.total,
+        "attempts": [
+            {
+                "rung": attempt.rung,
+                "model": attempt.model,
+                "outcome": attempt.outcome,
+                "items": rung.items if rung is not None else 0,
+                "ok": rung.ok if rung is not None else 0,
+                "failed": rung.failed if rung is not None else 0,
+                "failure_kinds": [
+                    {"kind": kind, "count": count}
+                    for kind, count in (rung.failures.items() if rung is not None else ())
+                ],
+            }
+            for attempt, rung in _map_attempts(ladder, rungs)
+        ],
+    }
+
+
+def map_attempt_rows(rungs: list[RungOutcome]) -> list[tuple[Attempt, dict[str, Any]]]:
+    """The outcomes log rows for a `map` run: one per rung that sent a request.
+
+    Counts, not one row per item. `failures` maps each failure name to the
+    number of items that ended the rung with it.
+    """
+    return [
+        (
+            Attempt(rung.number, rung.model, rung_outcome(rung)),
+            {"items": rung.items, "ok": rung.ok, "failed": rung.failed, "failures": rung.failures},
+        )
+        for rung in rungs
+        if rung.requests
+    ]
+
+
+def write_attempt(
+    path: Path,
+    *,
+    command: str,
+    role: str,
+    attempt: Attempt,
+    counts: dict[str, Any] | None = None,
+) -> str | None:
     """Append one attempt to the outcomes log. Returns why it was not written, or None.
+
+    `counts` adds the item counts of a `map` rung to the row.
 
     The row holds no prompt, no answer and no path. The file is opened by
     the rules the usage ledger uses: created private, never through a link,
@@ -229,6 +325,7 @@ def write_attempt(path: Path, *, command: str, role: str, attempt: Attempt) -> s
         "rung": attempt.rung,
         "model": attempt.model[:MAX_TEXT_CHARS],
         "outcome": attempt.outcome[:MAX_TEXT_CHARS],
+        **(counts or {}),
     }
     try:
         # The close is inside the guarded region, as in usage.write_event: a

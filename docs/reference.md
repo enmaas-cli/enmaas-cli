@@ -91,9 +91,8 @@ The command sends no request and needs no key and no gateway URL. Values that
 come from the config are printed with every character that cannot be printed
 replaced, so they cannot act on the terminal.
 
-`ask --role NAME` runs a role from this table. See [Roles](#roles). `map` does
-not use the table yet: it still takes the model from `-m` or `default_model`.
-See [Routes](#routes) for how to define a role.
+`ask --role NAME` and `map --role NAME` run a role from this table. See
+[Roles](#roles). See [Routes](#routes) for how to define a role.
 
 ### Inspect an answer
 
@@ -173,6 +172,8 @@ If no prompt is given via `-p` or `--prompt-file`, stdin is read.
 - `--resume`: Skip items that already have an output file and an `ok` row in `results.jsonl`.
 - `--batch N`: Items per request. Defaults to 10 when the template contains the `===PER ITEM===` marker and 1 otherwise. Above 1 requires the marker. The shared part of the template is sent once per group.
 - `--token-budget N`: Stop the run once it has spent N metered tokens. Different from `--max-tokens`, which caps the output of one request. See [Token budget](#token-budget).
+- `--role NAME`: Run a role from the routing table in place of naming a model. Cannot be combined with `-m`. See [Roles in `map`](#roles-in-map).
+- `--allow-paid`: With `--role`, also use a model that is not known to be free. Refused without `--role`.
 
 In a batched `map` run, `--max-tokens` is multiplied by the number of items in the group, so `--max-tokens 100` with ten items sends a ceiling of 1,000 for that request.
 
@@ -289,6 +290,80 @@ A passing answer has the right shape. It is not proved correct. For work where a
 wrong answer looks like a right one, use a role with one model that has been
 measured on that work.
 
+### Roles in `map`
+
+```bash
+enmaas map --role extract --items findings.jsonl --template extract.txt \
+  --outdir out --schema finding.schema.json
+```
+
+`map --role NAME` sends every item to the role's first model. An item that
+fails is sent again inside the same run, so the run ends with as few failed
+items as the role's models can manage, and the caller does not have to resume
+it. What passes, what a role requires, which models may be used and what
+`--allow-paid` does are the same as for `ask`.
+
+An item is sent again in this order:
+
+1. **To the same model, alone.** Only when the run batches. A batched reply that
+   cannot be split, or that leaves an item out, is a fault of the batch and not
+   of the model. Each item the groups failed gets one request of its own. An
+   item whose answer failed a check inside a batch is sent alone too.
+2. **To the next model, alone.** Every model after the first is sent one item
+   per request.
+
+An item stops being sent when it passes, when no model is left, or when it
+failed in a way no other model would avoid: its answer file could not be
+written, the gateway refused the key, or an internal error occurred.
+
+**The circuit breaker** counts each pass on its own: the first model's groups,
+the first model's single requests, and each later model. When it trips on a
+pass that is not the last, the items that pass had not yet sent go on to the
+next pass together with the ones it failed. A model that fails everything is
+then asked a few times and not once per item. When it trips on the last pass,
+or when none of the failures could go differently elsewhere, the run stops with
+exit code 3 as it does without a role.
+
+**Budgets.** `--token-budget` and the rolling `[budget]` are charged for every
+request of every model. A ceiling reached on any model stops the run.
+
+**Counts.** An item is counted once, by its last result. An item that failed on
+the first model and passed on the second is one `ok`. The `tokens` line and the
+budget cover every request that was sent.
+
+**The index.** `results.jsonl` gets a row each time an item is sent, and each
+item row names its `model` and its `rung`. The last row of an item is its
+result. Charge rows are written as they are without a role.
+
+**`--resume`** sends the items that are still failed, starting again at the
+first model.
+
+The receipt names the role and gives one line per model:
+
+```
+enmaas map ok
+  role      extract
+  rung 1    rits/deepseek-ai/DeepSeek-V4.1-Flash-1017: 50 sent, 46 ok, 4 failed
+  rung 2    rits/zai-org/glm-5-3: 4 sent, 4 ok, 0 failed
+  batch     10  (default: template has ===PER ITEM===)
+  items     50 total: 50 attempted, 50 ok, 0 failed, 0 skipped
+```
+
+On a model's line an item is counted once, by its last result on that model. A
+model the run sent nothing to, or stopped before it replied, reads `not used`. A
+model that is not known to be free reads `skipped`.
+
+The [usage ledger](#usage-ledger) gets one row per model that was sent a
+request, in the format it always had. Each row holds that model's own tokens and
+charge, and the charges add up to the run's. Its item counts are the items that
+model was sent, so an item two models were sent is in both rows. `enmaas usage`
+therefore shows a `map` run with a role as one call per model.
+
+A known limit: a run that is killed before it writes its ledger rows is settled
+by the next command, as described under [Runs that stop early](#runs-that-stop-early).
+The whole spend of that run is then recorded under the role's first model. The
+total and the budget are right. Only the split between models is not.
+
 ### Routing outcomes
 
 Each model a role sends a request to adds one row to `routing.jsonl`, beside the
@@ -299,8 +374,21 @@ usage ledger in `$XDG_STATE_HOME/enmaas/runs/` (default
 {"timestamp": "2026-12-04T10:01:27.123456+00:00", "command": "ask", "role": "extract", "rung": 1, "model": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "outcome": "ValidationError"}
 ```
 
-`outcome` is `ok` or the name of the failure. A row holds no prompt, no answer
-and no path. The file is created private to its owner, and a link or anything
+For `ask`, `outcome` is `ok` or the name of the failure.
+
+A `map` run adds one row per model, not one per item, with the counts of the
+items that model was sent:
+
+```json
+{"timestamp": "2026-12-04T10:05:02.654321+00:00", "command": "map", "role": "extract", "rung": 1, "model": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "outcome": "partial", "items": 50, "ok": 46, "failed": 4, "failures": {"ValidationError": 4}}
+```
+
+For `map`, `outcome` is `ok` when every item passed, `partial` when some failed
+and `failed` when all did. `failures` gives the number of items that ended on
+that model with each failure. An item in a batched reply that the reply left out
+is counted as `MissingAnswer`.
+
+A row holds no prompt, no answer and no path. The file is created private to its owner, and a link or anything
 else that is not a regular file at its path is refused, as for the ledger.
 `ENMAAS_NO_USAGE_LOG` turns it off together with the ledger.
 
@@ -422,7 +510,7 @@ between two models prints [the refusal object](#the-refusal-object) instead.
 | Field | Type | Meaning |
 |---|---|---|
 | `status` | string | `ok`, `partial` when some items failed, or `aborted` when the run stopped early |
-| `model` | string | The model called |
+| `model` | string or null | The model called. Null with `--role`, which has several |
 | `batch` | integer | Items per request, after the default was applied |
 | `defaulted` | object | Which choices the CLI made for you |
 | `defaulted.model` | boolean | The model came from `default_model` in the config |
@@ -458,6 +546,26 @@ between two models prints [the refusal object](#the-refusal-object) instead.
 that count the failures and list them from it.
 
 Diagnostic redaction covers raw keys and equivalent single-layer JSON string escapes. It has a fixed work limit. If safe redaction reaches that limit, the entire diagnostic becomes `[diagnostic omitted: safe redaction work limit]`, including in the index. This does not change which keys are accepted or alter saved answers.
+
+### The `map` object under `--role`
+
+With `--role`, the `map` object holds every field above and these. `model` is
+null, because a role has several: each one is in `attempts`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `role` | string | The role that ran |
+| `rungs` | integer | How many models the role's ladder holds |
+| `attempts` | list | One entry per model in the ladder, in ladder order |
+| `attempts[].rung` | integer | The model's place in the ladder, from 1 |
+| `attempts[].model` | string | The model id |
+| `attempts[].outcome` | string | `ok` when every item it was sent passed, `partial` when some failed, `failed` when all failed, `not-used` when the run sent it nothing or stopped before it replied, `skipped-paid` when it was not used because it is not known to be free |
+| `attempts[].items` | integer | Items the model was sent, each counted once |
+| `attempts[].ok` | integer | Of those, the items whose last result on this model passed |
+| `attempts[].failed` | integer | Of those, the items whose last result on this model failed |
+| `attempts[].failure_kinds` | list | The failures of this model's failed items, by name |
+| `attempts[].failure_kinds[].kind` | string | The name of the failure |
+| `attempts[].failure_kinds[].count` | integer | How many items ended this model with it |
 
 ### The refusal object
 
@@ -650,8 +758,8 @@ like a right one, give the role one model.
 is. Every command that reads the config exits 1 and names the problem. A role
 that was dropped with a warning would send work to a model nobody chose.
 
-`ask --role` runs a role and refuses to start without the checks in its
-`require`. See [Roles](#roles). `map` does not use the table yet.
+`ask --role` and `map --role` run a role and refuse to start without the checks
+in its `require`. See [Roles](#roles).
 
 ### Rolling token budget
 
