@@ -39,7 +39,13 @@ class Home:
         self.real_client = httpx.AsyncClient
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-        for name in ("ENMAAS_KEY", "ENMAAS_BASE_URL", "CLAUDE_CONFIG_DIR", "CODEX_HOME"):
+        for name in (
+            "ENMAAS_KEY",
+            "ENMAAS_BASE_URL",
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "PI_CODING_AGENT_DIR",
+        ):
             monkeypatch.delenv(name, raising=False)
 
     def set_up(self, config: str = "", *, key: bool = True) -> None:
@@ -274,6 +280,7 @@ def test_an_assistant_that_is_not_installed_is_not_a_problem(
     checks = report(capsys)
     assert checks["Claude Code"]["status"] == "skip"
     assert checks["Codex"]["status"] == "skip"
+    assert checks["pi"]["status"] == "skip"
 
 
 def test_an_assistant_without_the_skill_or_the_guard_is_a_warning(
@@ -307,6 +314,59 @@ def test_an_assistant_with_both_is_ok_and_honours_its_directory_override(
     (claude / "skills" / "enmaas" / "SKILL.md").unlink()
     assert home.doctor(catalog(DEFAULT), "--json") == 0
     assert report(capsys)["Claude Code"]["detail"] == "the skill is not installed by the installer"
+
+
+def _pi_extension(home: Home, first_line: str) -> Path:
+    path = home.root / ".pi" / "agent" / "extensions" / "enmaas-guard.ts"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(first_line + "\nexport default function () {}\n", encoding="utf-8")
+    return path
+
+
+def test_pi_with_the_extension_and_the_skill_is_ok(
+    home: Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.set_up()
+    _pi_extension(home, "// enmaas output guard for pi. Installed by enmaas install.sh.")
+    skill = home.root / ".pi" / "agent" / "skills" / "enmaas"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("skill", encoding="utf-8")
+    assert home.doctor(None, "--json") == 0
+    assert report(capsys)["pi"]["status"] == "ok"
+
+
+def test_pi_finds_the_skill_in_the_shared_agents_directory(
+    home: Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.set_up()
+    _pi_extension(home, "// enmaas output guard for pi.")
+    shared = home.root / ".agents" / "skills" / "enmaas"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text("skill", encoding="utf-8")
+    assert home.doctor(None, "--json") == 0
+    assert report(capsys)["pi"]["status"] == "ok"
+
+
+def test_a_file_at_the_extension_path_that_is_not_the_guard_does_not_count(
+    home: Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.set_up()
+    _pi_extension(home, "// something else")
+    assert home.doctor(None, "--json") == 0
+    check = report(capsys)["pi"]
+    assert check["status"] == "warn"
+    assert check["detail"] == "the skill and the output guard are not installed by the installer"
+
+
+def test_pi_honours_its_directory_override(
+    home: Home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.set_up()
+    elsewhere = home.root / "pi-elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(elsewhere))
+    assert home.doctor(None, "--json") == 0
+    assert report(capsys)["pi"]["status"] == "warn"
 
 
 # The report itself

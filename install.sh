@@ -4,7 +4,9 @@
 # The CLI is the tool. The skill tells an agent when to use it. The guard is a
 # hook that stops an agent from reading a protected answer file directly.
 # Claude Code and Codex use the same skill format and the same hook data, so
-# one copy of each serves both. Each part goes to every host found here.
+# one copy of each serves both. Pi takes the same skill, and its guard is an
+# extension that runs the same guard script. Each part goes to every host
+# found here.
 #
 # Usage:
 #   ./install.sh                  install the CLI, the skill and the guard
@@ -35,6 +37,15 @@ GUARD_FILES=(
 
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+# Pi has no hook file. Its guard is an extension, one file that pi loads from
+# its extensions directory. The first line of that file marks it as ours.
+PI_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+PI_EXTENSION_SRC="$HERE/hosts/pi/enmaas-guard.ts"
+PI_EXTENSION="$PI_DIR/extensions/enmaas-guard.ts"
+PI_MARK="// enmaas output guard for pi."
+# Pi also reads skills from here, as other agents do. A skill already there
+# is used as it is, so pi does not find two skills with one name.
+AGENTS_SKILL="$HOME/.agents/skills/enmaas"
 DATA_DIR="${XDG_DATA_HOME:-}"
 [[ "$DATA_DIR" == /* ]] || DATA_DIR="$HOME/.local/share"
 GUARD_PARENT="$DATA_DIR/enmaas"
@@ -387,6 +398,52 @@ report_path() {
   fi
 }
 
+# --- Pi ----------------------------------------------------------------------
+
+# True when the extension file is one this installer wrote.
+pi_extension_is_ours() {
+  [[ -f "$PI_EXTENSION" && ! -L "$PI_EXTENSION" ]] || return 1
+  [[ "$(head -n 1 "$PI_EXTENSION" 2>/dev/null)" == "$PI_MARK"* ]]
+}
+
+# Stop when a file at the extension's path is not ours to replace or remove.
+check_pi_extension() {
+  [[ -d "$PI_DIR" ]] || return 0
+  if [[ -e "$PI_EXTENSION" || -L "$PI_EXTENSION" ]] && ! pi_extension_is_ours; then
+    die "$PI_EXTENSION exists and this installer did not write it.
+Move it away or rename it, then run this again."
+  fi
+}
+
+install_pi_extension() {
+  local parent
+  parent="$(dirname "$PI_EXTENSION")"
+  if [[ $DRY_RUN -eq 1 ]]; then
+    say "  $PI_EXTENSION: would install the enmaas guard extension"
+    return 0
+  fi
+  mkdir -p "$parent" || die "Cannot create $parent."
+  # Copied beside the target, then moved over it, so pi never loads half a file.
+  cp "$PI_EXTENSION_SRC" "$PI_EXTENSION.new.$$" \
+    && mv -f "$PI_EXTENSION.new.$$" "$PI_EXTENSION" \
+    || { rm -f "$PI_EXTENSION.new.$$"; die "Could not write $PI_EXTENSION."; }
+  say "  $PI_EXTENSION: installed the enmaas guard extension"
+}
+
+remove_pi_extension() {
+  [[ -d "$PI_DIR" ]] || return 0
+  if ! pi_extension_is_ours; then
+    say "  $PI_EXTENSION: not present, nothing to remove"
+    return 0
+  fi
+  if [[ $DRY_RUN -eq 1 ]]; then
+    say "  $PI_EXTENSION: would remove the enmaas guard extension"
+    return 0
+  fi
+  rm -f "$PI_EXTENSION" || die "Could not remove $PI_EXTENSION."
+  say "  $PI_EXTENSION: removed the enmaas guard extension"
+}
+
 # Read base_url and key_file from config.toml into CONFIG_URL and
 # CONFIG_KEY_FILE. A file that cannot be read stops the run when the CLI or a
 # config option is part of it. Otherwise it only means no key_file is known.
@@ -562,6 +619,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   if [[ $DO_SKILL -eq 1 ]]; then
     need_removable "removing the Claude Code skill" "$CLAUDE_DIR/skills/enmaas"
     need_removable "removing the Codex skill" "$CODEX_DIR/skills/enmaas"
+    need_removable "removing the pi skill" "$PI_DIR/skills/enmaas"
   fi
   if [[ $DO_HOOK -eq 1 ]]; then
     say "Removing the output guard"
@@ -571,6 +629,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
     if [[ -d "$CODEX_DIR" ]]; then
       edit_config codex-remove "$CODEX_DIR/config.toml" "$DRY_RUN" "" ""
     fi
+    remove_pi_extension
     remove_dir "guard copy" "$GUARD_DIR"
     if [[ $DRY_RUN -eq 0 && -d "$GUARD_PARENT" ]]; then
       rmdir "$GUARD_PARENT" 2>/dev/null || true
@@ -580,6 +639,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
     say "Removing the agent skill"
     remove_dir "Claude Code" "$CLAUDE_DIR/skills/enmaas"
     remove_dir "Codex" "$CODEX_DIR/skills/enmaas"
+    remove_dir "pi" "$PI_DIR/skills/enmaas"
   fi
   if [[ $DO_CLI -eq 1 ]]; then
     say "Removing the enmaas CLI"
@@ -610,9 +670,14 @@ if [[ $DO_HOOK -eq 1 ]]; then
   done
   MATCHER="$(hook_matcher)"
   check_host_files add "$MATCHER" "$GUARD_SCRIPT"
+  if [[ -d "$PI_DIR" ]]; then
+    [[ -f "$PI_EXTENSION_SRC" ]] || die "missing $PI_EXTENSION_SRC"
+    check_pi_extension
+    need_writable "the pi guard extension" "$PI_DIR/extensions"
+  fi
 fi
 if [[ $DO_SKILL -eq 1 ]]; then
-  for root in "$CLAUDE_DIR" "$CODEX_DIR"; do
+  for root in "$CLAUDE_DIR" "$CODEX_DIR" "$PI_DIR"; do
     if [[ -d "$root" ]]; then
       need_writable "the skill" "$root/skills"
       need_removable "the skill" "$root/skills/enmaas"
@@ -798,6 +863,13 @@ if [[ $DO_SKILL -eq 1 ]]; then
   [[ -f "$SKILL_SRC/SKILL.md" ]] || die "missing $SKILL_SRC/SKILL.md"
   install_skill "Claude Code" "$CLAUDE_DIR"
   install_skill "Codex" "$CODEX_DIR"
+  if [[ -d "$PI_DIR" && ( -e "$AGENTS_SKILL/SKILL.md" ) ]]; then
+    say "  pi: a skill is already at $AGENTS_SKILL, where pi reads skills too."
+    say "      It is left as it is and no second copy is made. Keep it up to date"
+    say "      yourself, or remove it and run this again."
+  else
+    install_skill "pi" "$PI_DIR"
+  fi
 fi
 
 # --- Output guard ------------------------------------------------------------
@@ -849,6 +921,14 @@ if [[ $DO_HOOK -eq 1 ]]; then
     say "  Next: start Codex. It asks you to review and trust the new hook; approve it."
   else
     say "  Codex: not installed here, skipping"
+  fi
+
+  if [[ -d "$PI_DIR" ]]; then
+    say "  pi:"
+    install_pi_extension
+    say "  Next: run /reload in pi, or start a new session."
+  else
+    say "  pi: not installed here, skipping"
   fi
 else
   say "Skipping the output guard (--no-hook or --cli-only)"

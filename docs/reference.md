@@ -24,7 +24,7 @@ makes no model call: the only request is for the gateway's list of models.
 | `default model` | That the gateway has the default model, and that enmaas can tell its dialect |
 | `role NAME` | For each role: that the gateway has its models, and whether any may be used without `--allow-paid` |
 | `state` | That the state directory can be written |
-| `Claude Code`, `Codex` | For each assistant that is installed: that the skill and the output guard are there |
+| `Claude Code`, `Codex`, `pi` | For each assistant that is installed: that the skill and the output guard are there. For pi the guard is the extension file, and the skill may be in `~/.agents/skills` |
 | `ripgrep` | That `rg` is on `PATH`, which the guard uses to tell which files a search skips |
 
 Each line starts with `ok`, `warn`, `FAIL` or `--` for a check that did not

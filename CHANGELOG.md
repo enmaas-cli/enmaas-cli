@@ -32,6 +32,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
   sends a request to adds one row: the role, the model, its place in the
   ladder, and how it ended. A `map` row also holds the counts of the items the
   model was sent. The usage ledger keeps its format, with one row per model.
+- Support for pi. The installer copies the skill into `~/.pi/agent/skills/` and
+  installs the output guard as an extension at
+  `~/.pi/agent/extensions/enmaas-guard.ts`, which runs the same guard script as
+  the Claude Code and Codex hooks and blocks a call the guard denies or cannot
+  check. `--uninstall` removes both. An extension file the installer did not
+  write is never replaced. `enmaas doctor` reports on pi with the other
+  assistants. `PI_CODING_AGENT_DIR` is honoured.
 - `enmaas doctor` checks a setup end to end and says what to fix: the config
   file, the gateway URL, the key, whether the gateway accepts the key and has
   the default model and each role's models, the state directory, and whether
