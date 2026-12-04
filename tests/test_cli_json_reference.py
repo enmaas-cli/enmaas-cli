@@ -282,3 +282,25 @@ def test_the_map_role_table_matches_what_a_role_adds_to_the_map_object(
         "### The `map` object under `--role`"
     )
     assert documented == _paths(obj)
+
+
+def test_the_hint_table_matches_the_field_a_hint_adds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("ENMAAS_KEY", "sk-reference-key")
+    monkeypatch.setenv("ENMAAS_BASE_URL", "https://gw.example.test")
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(404, text="no such model"))
+        ),
+    )
+    argv = ["--config", str(tmp_path / "none.toml"), "ask", "-p", "hi", "--retries", "0"]
+    assert main([*argv, "--json"]) == 1
+    obj = json.loads(capsys.readouterr().out)
+    documented = _documented("### The `ask` object") | _documented("### A hint")
+    assert documented == _paths(obj)

@@ -126,6 +126,12 @@ enmaas ask ok
   preview   OK
 ```
 
+If your gateway is not EnMaaS, this call fails with a 404, because the default
+model belongs to EnMaaS. The receipt's `hint` line says what to do: pick a model
+from `enmaas models` and set it as `default_model` in
+`~/.config/enmaas/config.toml`. The [reference](docs/reference.md#another-gateway)
+lists the three settings another gateway needs.
+
 The default model is free. The answer went to the file on the `output` line. That
 is how every call works: the file holds the answer, the receipt tells you where.
 Run directories under `~/.local/state/enmaas/runs/` are removed after 30 days.
@@ -216,6 +222,10 @@ they are. Delete
 | `Could not confirm that enmaas-cli is removed` | `--uninstall` could not list installed tools with `uv` or `pipx`. | Read the tool's error above the line, fix it, and run `./install.sh --uninstall` again. |
 | `Could not put the previous copy back at ...` | A skill or guard swap failed and the rollback failed too. The message names where the backup is. | Move the backup to the named path by hand, then run the installer again. |
 | `No gateway URL. Run this again with --gateway URL, or set base_url in ~/.config/enmaas/config.toml.` | The installer ran without a terminal to ask on, and no URL was configured. | Pass `--gateway https://GATEWAY-HOST`. |
+| `404: ...` with `hint      A 404 usually means the gateway has no model named ...` | The gateway does not have that model. On a gateway other than EnMaaS, the built-in default model is the usual cause. | Run `enmaas models`, then set `default_model` in `~/.config/enmaas/config.toml` or pass `-m`. See [Another gateway](docs/reference.md#another-gateway). |
+| `cannot determine dialect for model ...` | The model's name does not start with a prefix enmaas knows, so it cannot tell which API shape to use. | Add `default_dialect = "openai"` (or `"anthropic"`) to `~/.config/enmaas/config.toml`, or pass `--dialect`. |
+| `No answer from the gateway at ...` | The gateway could not be reached. | Check `base_url` in `~/.config/enmaas/config.toml` or `$ENMAAS_BASE_URL`, and your network or VPN. |
+| `has no /v1/models. Check that base_url is the gateway root` | `base_url` points somewhere that is not the gateway root. | Remove a trailing `/v1` or any other path from `base_url`. |
 | HTTP 401 or 403 from `enmaas models` | The key is wrong or expired. A key pasted with a space, a tab, a second line or a non-ASCII character does not get this far: it is refused before any request with `holds a character that cannot be sent in a header`. | Check the key against the one you were given. Request a new key if it still fails. |
 | `/hooks` in Claude Code shows no enmaas entry | Settings were not reloaded, or the file was not written. | Restart Claude Code. If still missing, run `./install.sh` again and read its output. It refuses to write a `settings.json` that is not valid JSON and tells you so. |
 | Codex never asked to trust the hook | Config was not reloaded. | Restart Codex. Check `~/.codex/config.toml` for the guard block. |

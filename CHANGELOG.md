@@ -47,6 +47,17 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- On a gateway other than EnMaaS, a first call that fails now says what to
+  change. A 404, a refused key and a gateway that does not answer each add a
+  `hint` line to the receipt and a `hint` field to the `--json` object. Before,
+  the first `enmaas ask` on another gateway failed with the gateway's raw 404,
+  because the built-in default model is an EnMaaS model, and nothing said so.
+  `enmaas models` names the gateway when it cannot be reached, and says to
+  check `base_url` when the gateway has no `/v1/models`.
+- A new config key, `default_dialect`, sets the dialect for a model whose name
+  does not start with a prefix enmaas knows. Before, every call with such a
+  model needed `--dialect`. The error for an unknown name now gives that fix,
+  and is short enough that the 200 character cut does not take it.
 - The installer no longer needs `uv` or `pipx`. On a machine with neither, it
   makes the command its own Python environment at
   `~/.local/share/enmaas/venv` and links `~/.local/bin/enmaas` to it, and

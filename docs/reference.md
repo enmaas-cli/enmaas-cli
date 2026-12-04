@@ -434,6 +434,52 @@ the ledger, and an older enmaas refuses a ledger row with a field it does not
 know. Nothing reads `routing.jsonl` to make a decision, so a row that cannot be
 written is a warning on stderr and the command's result stands.
 
+## Another gateway
+
+enmaas was built against one gateway, EnMaaS, and three of its defaults are
+that gateway's. On any other gateway that serves the OpenAI or Anthropic API
+shape under `/v1`, set them once in `~/.config/enmaas/config.toml`:
+
+```toml
+base_url = "https://GATEWAY-HOST"
+default_model = "a-model-this-gateway-has"
+default_dialect = "openai"
+```
+
+- **`default_model`.** The built-in default, `rits/zai-org/glm-5-3`, is an
+  EnMaaS model. Without this key, the first `enmaas ask` on another gateway
+  fails with a 404. Run `enmaas models` to see what the gateway has.
+- **`default_dialect`.** Needed when the gateway's model names do not start with
+  a prefix enmaas knows. Most gateways serve the OpenAI shape.
+- **The shipped role.** `review-code` uses the same EnMaaS model. To use the
+  role, give it a model this gateway has:
+
+  ```toml
+  [routes.review-code]
+  ladder = ["a-model-this-gateway-has"]
+  ```
+
+Two more things are specific to EnMaaS. Only `rits/*` models are known to be
+free, so a role skips any other model until you give it a price of zero under
+[`[prices]`](#prices) or pass `--allow-paid`. And reasoning is turned off by
+default for `rits/*` models only: for any other model, pass `--thinking off`
+when you want it off.
+
+When a call fails for one of these reasons, the receipt adds a `hint` line that
+says what to change:
+
+```
+enmaas ask FAILED
+  model     rits/zai-org/glm-5-3  (default)  (openai dialect)
+  error     404: {"error": {"message": "The model `rits/zai-org/glm-5-3` does not exist"}}
+  hint      A 404 usually means the gateway has no model named rits/zai-org/glm-5-3. Run `enmaas models` to list the models it has. rits/zai-org/glm-5-3 is the built-in default. Set default_model in the config file to one of the listed models, or pass one with -m.
+```
+
+A hint is given for three failures: a 404 from the gateway, a key the gateway
+refused (401 or 403), and a gateway that did not answer. `map` gives one hint
+for the run, and only when every failed item failed in the same one of those
+ways. Other failures get no hint.
+
 ## Model selection
 
 **Free models** (zero usage cost):
@@ -583,6 +629,15 @@ between two models prints [the refusal object](#the-refusal-object) instead.
 that count the failures and list them from it.
 
 Diagnostic redaction covers raw keys and equivalent single-layer JSON string escapes. It has a fixed work limit. If safe redaction reaches that limit, the entire diagnostic becomes `[diagnostic omitted: safe redaction work limit]`, including in the index. This does not change which keys are accepted or alter saved answers.
+
+### A hint
+
+When a failed `ask` or `map` has a [hint](#another-gateway), its object holds
+one more field. The field is absent when there is no hint.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `hint` | string | What to change, for a 404, a refused key or a gateway that did not answer |
 
 ### The `map` object under `--role`
 
@@ -751,6 +806,13 @@ ignores `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and their lower-case forms for 
 because a proxy would receive the key, and plain `http://` is allowed only for
 such a host. TLS settings such as `SSL_CERT_FILE` and `SSL_CERT_DIR` still apply.
 Any other gateway uses the proxy variables as usual.
+
+`default_dialect` (`"openai"` or `"anthropic"`) is the dialect for a model whose
+name does not say which one it speaks. enmaas knows the dialect of names that
+start with `claude-`, `gpt-`, `gemini-`, `codex-` and `rits/`. A gateway whose
+models have other names needs this key, or every call needs `--dialect`. It
+never changes how a model with a known name is sent. A value that is not a
+dialect is ignored with a warning. See [Another gateway](#another-gateway).
 
 The `dialect_overrides` table maps model names to dialect strings (`"anthropic"` or `"openai"`). An explicit `--dialect` flag on the command line takes precedence. Invalid dialect values are ignored with a warning.
 
