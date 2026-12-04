@@ -31,9 +31,11 @@ from .dialect import (
     ANTHROPIC_VERSION,
     Dialect,
     DialectError,
+    has_known_dialect,
     resolve_dialect,
 )
 from .errors import BadReplyError, CallError, ExitCode, where
+from .hints import failure_class, hint, shared_class
 from .outcomes import format_routes_observed, load_outcomes, routes_observed_json
 from .outputs import (
     MAX_INSPECT_CHARS,
@@ -222,14 +224,21 @@ def _resolve_model(flag: str | None, config: Config) -> tuple[str, bool]:
 
 
 def _resolve_dialect_override(model: str, flag: Dialect | None, config: Config) -> Dialect | None:
-    """Apply a configured dialect override unless the flag was given.
+    """The dialect the flag or the config settles for a model, or None.
 
-    load_config has already dropped, with a warning, every value that is not
-    a dialect.
+    The flag wins, then an override for this model. The configured default
+    applies only to a model whose ID the built-in rules do not know, so it
+    never changes how a known model is sent. load_config has already
+    dropped, with a warning, every value that is not a dialect.
     """
     if flag is not None:
         return flag
-    return config.dialect_overrides.get(model)
+    override = config.dialect_overrides.get(model)
+    if override is not None:
+        return override
+    if not has_known_dialect(model):
+        return config.default_dialect
+    return None
 
 
 def package_version() -> str:
@@ -996,6 +1005,24 @@ def _routes(args: argparse.Namespace, config: Config, final: Final) -> int:
     return int(ExitCode.OK)
 
 
+def _models_error(exc: Exception, base_url: str) -> str:
+    """Why the catalog could not be listed, with what to check when that is known."""
+    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+    unreachable = isinstance(exc, httpx.TransportError)
+    kind = "GatewayError" if unreachable or status is not None else None
+    tip = hint(failure_class(status, kind), model="", base_url=base_url)
+    if status == 404:
+        # Not about a model here: the catalog itself was not found.
+        tip = (
+            f"The gateway at {base_url} has no /v1/models. Check that base_url is the "
+            "gateway root, without /v1 at the end."
+        )
+    # httpx's own text for a status ends in a link to a web page about the
+    # status, which is long enough to push the hint past the cut.
+    what = f"{status} from {base_url}/v1/models" if status is not None else str(exc)
+    return f"{what}. {tip}" if tip is not None else what
+
+
 async def _models(
     client: httpx.AsyncClient,
     args: argparse.Namespace,
@@ -1014,7 +1041,7 @@ async def _models(
         )
     except (httpx.HTTPError, CallError) as exc:
         final.code = int(ExitCode.ERROR)
-        return _setup_error(args, _error_text(str(exc), key))
+        return _setup_error(args, _error_text(_models_error(exc, base_url), key))
     final.code = int(ExitCode.OK)
     if args.json:
         # The same redaction as the text list. JSON encoding already
@@ -1078,16 +1105,46 @@ async def _ask(
     # Reported before the result is printed. From here a stop signal
     # changes nothing.
     final.code = result.exit_code
+    tip = _ask_hint(result, settings, model_defaulted=model_defaulted)
 
     if args.json:
-        _emit(json.dumps(ask_json(result), indent=2))
+        _emit(json.dumps(ask_json(result) | _hint_json(tip), indent=2))
     elif args.stdout and result.exit_code == ExitCode.OK:
         _emit(result.completion.text if result.completion else "")
         _emit(result.receipt, sys.stderr)
     else:
         stream = sys.stdout if result.exit_code == ExitCode.OK else sys.stderr
-        _emit(result.receipt, stream)
+        _emit(result.receipt + _hint_line(tip), stream)
     return result.exit_code
+
+
+def _ask_hint(
+    result: AskResult,
+    settings: CallSettings,
+    *,
+    model_defaulted: bool = False,
+    role: str | None = None,
+) -> str | None:
+    """What to do about a failed ask, when the failure has one clear fix."""
+    if result.exit_code == ExitCode.OK:
+        return None
+    return hint(
+        failure_class(result.status, result.error_kind),
+        model=result.model,
+        base_url=settings.base_url,
+        model_defaulted=model_defaulted,
+        role=role,
+    )
+
+
+def _hint_line(tip: str | None) -> str:
+    """The receipt line for a hint, or nothing."""
+    return f"\n  hint      {tip}" if tip is not None else ""
+
+
+def _hint_json(tip: str | None) -> dict[str, str]:
+    """The --json field for a hint. Absent when there is none, so the object is as it was."""
+    return {"hint": tip} if tip is not None else {}
 
 
 def _record_attempt(
@@ -1204,15 +1261,17 @@ async def _ask_role(
     # Reported before the result is printed. From here a stop signal
     # changes nothing.
     final.code = result.exit_code
+    tip = _ask_hint(result, settings, role=ladder.role)
 
     if args.json:
-        _emit(json.dumps({**ask_json(result), **routing_json(ladder, attempts)}, indent=2))
+        obj = {**ask_json(result), **routing_json(ladder, attempts), **_hint_json(tip)}
+        _emit(json.dumps(obj, indent=2))
     elif args.stdout and result.exit_code == ExitCode.OK:
         _emit(result.completion.text if result.completion else "")
         _emit(with_routing(result.receipt, ladder, attempts), sys.stderr)
     else:
         stream = sys.stdout if result.exit_code == ExitCode.OK else sys.stderr
-        _emit(with_routing(result.receipt, ladder, attempts), stream)
+        _emit(with_routing(result.receipt, ladder, attempts) + _hint_line(tip), stream)
     return result.exit_code
 
 
@@ -1351,6 +1410,14 @@ async def _map(
     # changes nothing.
     final.code = outcome.exit_code
     final.interrupted = outcome.abort_reason == "interrupted"
+    # One hint for the run, when every failed item failed the same way.
+    tip = hint(
+        shared_class([message for _, message in outcome.failures]),
+        model=model,
+        base_url=settings.base_url,
+        model_defaulted=model_defaulted,
+        role=ladder.role if ladder is not None else None,
+    )
 
     if args.json:
         obj = map_json(
@@ -1364,6 +1431,7 @@ async def _map(
         )
         if ladder is not None:
             obj.update(map_routing_json(ladder, outcome.rungs))
+        obj.update(_hint_json(tip))
         _emit(json.dumps(obj, indent=2))
     else:
         receipt = map_receipt(
@@ -1375,6 +1443,7 @@ async def _map(
             model_defaulted=model_defaulted,
             batch_defaulted=batch_defaulted,
             role_lines=map_routing_lines(ladder, outcome.rungs) if ladder is not None else None,
+            hint=tip,
         )
         _emit(receipt)
     return outcome.exit_code

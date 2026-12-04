@@ -44,6 +44,10 @@ class Config:
     # Below the measured ~300s gateway ceiling so our deadline fires first.
     timeout: int = 280
     dialect_overrides: dict[str, Dialect] = field(default_factory=dict)
+    # The wire protocol for a model whose ID does not say which one it
+    # speaks. The built-in rules know a few name prefixes. A gateway with
+    # other names needs this, or every call would need --dialect.
+    default_dialect: Dialect | None = None
     # USD per million tokens, keyed by model id or by a prefix covering a
     # family. The gateway publishes no rates, so these can only come from
     # whoever knows what their account is charged.
@@ -103,29 +107,58 @@ def load_config(path: Path) -> Config:
     return replace(config, **updates, warnings=warnings)
 
 
+def _read_prices(value: Any, updates: dict[str, Any], warnings: list[str]) -> None:
+    parsed, price_warnings = _parse_prices(value)
+    warnings.extend(price_warnings)
+    if parsed:
+        updates["prices"] = parsed
+
+
+def _read_budget(value: Any, updates: dict[str, Any], warnings: list[str]) -> None:
+    updates.update(_parse_budget(value))
+
+
+def _read_routes(value: Any, updates: dict[str, Any], warnings: list[str]) -> None:
+    try:
+        updates["routes"] = parse_routes(value, source="config")
+    except RouteError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def _read_default_dialect(value: Any, updates: dict[str, Any], warnings: list[str]) -> None:
+    dialect = _DIALECTS.get(value) if isinstance(value, str) else None
+    if dialect is None:
+        warnings.append(f'default_dialect must be "anthropic" or "openai", ignoring {value!r}')
+    else:
+        updates["default_dialect"] = dialect
+
+
+def _read_dialect_overrides(value: Any, updates: dict[str, Any], warnings: list[str]) -> None:
+    if not isinstance(value, dict):
+        warnings.append("dialect_overrides must be a table, ignoring it")
+        return
+    overrides, override_warnings = _parse_dialect_overrides(value)
+    warnings.extend(override_warnings)
+    updates["dialect_overrides"] = overrides
+
+
+# The keys that are not plain scalars, each with the function that reads it.
+_READERS = {
+    "prices": _read_prices,
+    "budget": _read_budget,
+    "routes": _read_routes,
+    "default_dialect": _read_default_dialect,
+    "dialect_overrides": _read_dialect_overrides,
+}
+
+
 def _read_key(
     key: str, value: Any, path: Path, updates: dict[str, Any], warnings: list[str]
 ) -> None:
     """Read one top-level key into `updates`, or say in `warnings` why it is ignored."""
-    if key == "prices":
-        parsed, price_warnings = _parse_prices(value)
-        warnings.extend(price_warnings)
-        if parsed:
-            updates["prices"] = parsed
-    elif key == "budget":
-        updates.update(_parse_budget(value))
-    elif key == "routes":
-        try:
-            updates["routes"] = parse_routes(value, source="config")
-        except RouteError as exc:
-            raise ConfigError(str(exc)) from exc
-    elif key == "dialect_overrides":
-        if isinstance(value, dict):
-            overrides, override_warnings = _parse_dialect_overrides(value)
-            warnings.extend(override_warnings)
-            updates["dialect_overrides"] = overrides
-        else:
-            warnings.append("dialect_overrides must be a table, ignoring it")
+    reader = _READERS.get(key)
+    if reader is not None:
+        reader(value, updates, warnings)
     elif key in _SCALARS:
         problem = _scalar_problem(key, value)
         if problem is None:

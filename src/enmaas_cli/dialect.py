@@ -27,6 +27,11 @@ class DialectError(ValueError):
     """The model ID does not map to a known wire protocol."""
 
 
+def has_known_dialect(model: str) -> bool:
+    """Whether the model ID alone says which wire protocol to use."""
+    return model.startswith(_ANTHROPIC_PREFIXES + _OPENAI_PREFIXES)
+
+
 def resolve_dialect(model: str, override: Dialect | None = None) -> Dialect:
     """Return the wire protocol for a model ID.
 
@@ -39,10 +44,12 @@ def resolve_dialect(model: str, override: Dialect | None = None) -> Dialect:
         return "anthropic"
     if model.startswith(_OPENAI_PREFIXES):
         return "openai"
-    known = ", ".join(_ANTHROPIC_PREFIXES + _OPENAI_PREFIXES)
+    # The fix comes first and the whole message is short: an error line is
+    # cut at 200 characters, and the cut must not take the fix.
     raise DialectError(
-        f"cannot determine dialect for model {model!r}; "
-        f"known prefixes are {known}. Pass --dialect to force one."
+        f"cannot determine dialect for model {model!r}. Pass --dialect openai (or "
+        'anthropic), or add default_dialect = "openai" to the config file to settle '
+        "it for every such model."
     )
 
 

@@ -234,6 +234,7 @@ def map_receipt(
     model_defaulted: bool = False,
     batch_defaulted: bool = False,
     role_lines: list[str] | None = None,
+    hint: str | None = None,
 ) -> str:
     """The fixed-shape receipt for a bulk run.
 
@@ -267,6 +268,8 @@ def map_receipt(
     lines += _budget_lines(outcome, token_budget, rolling_ceiling, rolling_spent)
     lines.append(f"  elapsed   {outcome.elapsed:.1f}s")
     lines += _failure_lines(outcome)
+    if hint is not None:
+        lines.append(f"  hint      {hint}")
     lines += _resume_lines(outcome)
     return "\n".join(lines)
 
