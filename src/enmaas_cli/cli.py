@@ -13,7 +13,7 @@ import signal
 import sys
 import traceback
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, NoReturn, TextIO
@@ -21,7 +21,7 @@ from typing import Any, Literal, NoReturn, TextIO
 import httpx
 
 from . import gateway, openruns
-from .ask import send_ask
+from .ask import AskResult, send_ask
 from .auth import AuthError, error_text, printable, printable_block, redact, resolve_key
 from .budget import RollingCheck, TokenBudget, metered, rolling_check
 from .checks import Checks
@@ -43,12 +43,27 @@ from .outputs import (
 )
 from .receipts import (
     ask_json,
+    create_run_dir,
     map_json,
     map_receipt,
+    prune_runs,
     refusal_json,
     refusal_receipt,
 )
 from .routes import RouteError, effective_routes, format_routes, routes_json
+from .routing import (
+    OUTCOME_OK,
+    ROUTING_FILE,
+    Attempt,
+    Ladder,
+    RoleError,
+    moves_up,
+    plan_ladder,
+    routing_json,
+    routing_lines,
+    with_routing,
+    write_attempt,
+)
 from .runner import MapJob, run_job
 from .schema import ValidationError
 from .tokens import MAX_TOKEN_COUNT, Usage
@@ -231,7 +246,20 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("--timeout", type=positive_float)
 
     ask = sub.add_parser("ask", help="one-shot prompt, response written to a file")
-    ask.add_argument("-m", "--model")
+    # One or the other: a role chooses the model.
+    ask_model = ask.add_mutually_exclusive_group()
+    ask_model.add_argument("-m", "--model")
+    ask_model.add_argument(
+        "--role",
+        metavar="NAME",
+        help="the kind of work, from the routing table (see `enmaas routes`). The "
+        "role's models are tried in order until an answer passes its checks.",
+    )
+    ask.add_argument(
+        "--allow-paid",
+        action="store_true",
+        help="with --role, also use a model that is not known to be free",
+    )
     ask.add_argument("-f", "--file", type=Path, action="append", default=[])
     ask.add_argument("-p", "--prompt")
     ask.add_argument("--prompt-file", type=Path)
@@ -970,6 +998,11 @@ async def _ask(
     config: Config,
     final: Final,
 ) -> int:
+    if args.role is not None:
+        return await _ask_role(client, settings, args, config, final)
+    if args.allow_paid:
+        final.code = int(ExitCode.ERROR)
+        return _setup_error(args, "--allow-paid needs --role")
     model, model_defaulted = _resolve_model(args.model, config)
     dialect = _resolve_dialect_override(model, args.dialect, config)
 
@@ -1012,6 +1045,132 @@ async def _ask(
     else:
         stream = sys.stdout if result.exit_code == ExitCode.OK else sys.stderr
         _emit(result.receipt, stream)
+    return result.exit_code
+
+
+def _record_attempt(
+    result: AskResult, args: argparse.Namespace, config: Config, ladder: Ladder, rung: int
+) -> Attempt:
+    """Write down one rung of a role: its ledger event, then its outcome row.
+
+    The ledger event comes first and is written as soon as the rung ends,
+    so the budget check before the next rung sees this one's spend, and a
+    stop signal during a later rung loses nothing.
+    """
+    usage = result.usage
+    event = ask_event(
+        result,
+        schema_used=args.schema is not None,
+        charge=metered(usage) if usage else 0,
+    )
+    _warn_if_untracked(write_event(state_root() / "usage.jsonl", event), config)
+    outcome = OUTCOME_OK if result.exit_code == ExitCode.OK else (result.error_kind or "Error")
+    attempt = Attempt(rung, result.model, outcome)
+    failure = write_attempt(
+        state_root() / ROUTING_FILE, command="ask", role=ladder.role, attempt=attempt
+    )
+    if failure is not None:
+        print(f"warning: the routing outcome was not recorded: {failure}", file=sys.stderr)
+    return attempt
+
+
+def _refused_between_rungs(
+    args: argparse.Namespace,
+    config: Config,
+    final: Final,
+    key: str,
+    ladder: Ladder,
+    attempts: list[Attempt],
+) -> int | None:
+    """Check the rolling budget again before the next rung. None when it may go on.
+
+    Each rung spends, so a ceiling can be crossed partway up a ladder. The
+    refusal is the command's one result. In text form the rungs already
+    tried are listed above it, on stderr like the refusal.
+    """
+    rolling = rolling_check(config, state_root() / "usage.jsonl")
+    if rolling.message and not args.json:
+        print("\n".join(routing_lines(ladder, attempts)), file=sys.stderr)
+    return _refused(args, rolling, final, key)
+
+
+async def _ask_role(
+    client: httpx.AsyncClient,
+    settings: CallSettings,
+    args: argparse.Namespace,
+    config: Config,
+    final: Final,
+) -> int:
+    """`ask --role`: try the role's models in order until an answer passes.
+
+    Everything happens inside this one command. A failed answer that went
+    back to the caller would cost the caller a turn to send the work again,
+    which is the cost a role exists to avoid.
+    """
+    # Under a role a cut-short answer and an empty one fail, so the next
+    # model is tried. Without a role both are kept, as they always were.
+    checks = replace(_checks(args), truncation=True, nonempty=True)
+    try:
+        ladder = plan_ladder(
+            args.role,
+            configured=config.routes,
+            prices=config.prices,
+            checks=checks,
+            schema=args.schema is not None,
+            allow_paid=args.allow_paid,
+        )
+    except (RoleError, RouteError) as exc:
+        final.code = int(ExitCode.ERROR)
+        return _setup_error(args, str(exc))
+
+    prompt = assemble_prompt(prompt=_read_prompt(args), files=args.file)
+    prune_runs(state_root())
+    run_dir = create_run_dir(state_root())
+    attempts = list(ladder.skipped)
+    result: AskResult | None = None
+    for position, (rung, model) in enumerate(ladder.rungs):
+        if position:
+            refused = _refused_between_rungs(args, config, final, settings.key, ladder, attempts)
+            if refused is not None:
+                return refused
+        result = await send_ask(
+            client,
+            settings,
+            model=model,
+            prompt=prompt,
+            system=args.system,
+            dialect=_resolve_dialect_override(model, args.dialect, config),
+            thinking=resolve_thinking(args.thinking, model),
+            max_tokens=args.max_tokens,
+            output=args.output,
+            run_root=state_root(),
+            save_thinking=args.save_thinking,
+            schema_file=args.schema,
+            schema_name=args.schema_name,
+            checks=checks,
+            run_dir=run_dir,
+            # Only the last rung leaves a failed answer on disk. Before
+            # that, the output path must hold nothing a later rung did not
+            # write.
+            keep_failed=position == len(ladder.rungs) - 1,
+        )
+        attempts.append(_record_attempt(result, args, config, ladder, rung))
+        if result.exit_code == ExitCode.OK or not moves_up(result.error_kind, result.status):
+            break
+    # plan_ladder refuses a ladder with no usable rung, so one was sent.
+    assert result is not None
+    # Reported before the result is printed. From here a stop signal
+    # changes nothing.
+    final.code = result.exit_code
+
+    if args.json:
+        _emit(json.dumps({**ask_json(result), **routing_json(ladder, attempts)}, indent=2))
+    elif args.stdout and result.exit_code == ExitCode.OK:
+        _emit(result.completion.text if result.completion else "")
+        _emit(with_routing(result.receipt, ladder, attempts), sys.stderr)
+    else:
+        stream = sys.stdout if result.exit_code == ExitCode.OK else sys.stderr
+        _emit(with_routing(result.receipt, ladder, attempts), stream)
     return result.exit_code
 
 

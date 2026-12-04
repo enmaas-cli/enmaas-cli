@@ -44,6 +44,9 @@ class AskResult:
     # The failure's class name, for the ledger. Taken from the exception
     # itself, because a message can mention any word.
     error_kind: str | None = None
+    # The HTTP status of a request the gateway refused. None for every
+    # other failure, a transport error included.
+    status: int | None = None
 
 
 def _failed_after_reply(
@@ -81,6 +84,74 @@ def _failed_after_reply(
     )
 
 
+def _new_run_dir(run_root: Path) -> Path:
+    """Remove old run directories, then make the one for this answer."""
+    prune_runs(run_root)
+    return create_run_dir(run_root)
+
+
+def _failed_check(
+    model: str,
+    model_mark: str,
+    resolved: Dialect,
+    path: Path,
+    started: float,
+    completion: Completion,
+    exc: ValidationError,
+    key: str,
+    keep_failed: bool,
+) -> AskResult:
+    """The result of an ask whose answer failed the schema or a check.
+
+    The answer is written for inspection unless `keep_failed` is False. A
+    write that fails raises OSError to the caller, which reports it.
+    """
+    error_msg = error_text(str(exc), key, terminal=False)
+    # The class name says which check failed. A schema failure is
+    # ValidationError itself, as it always was.
+    error_kind = type(exc).__name__
+    if not keep_failed:
+        return _failed_after_reply(
+            model,
+            model_mark,
+            resolved,
+            path,
+            started,
+            completion,
+            error=error_msg,
+            error_kind=error_kind,
+        )
+    elapsed = time.monotonic() - started
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_output(path, completion.text)
+    # The altered response is still written to disk above, so the repair has
+    # to be reported even on the failure path. Without this, the failed check
+    # would be the only thing mentioned while the saved file silently differs
+    # from what the model sent.
+    repaired = (
+        f"\n  warning   {completion.replaced} character(s) could not be encoded and became U+FFFD"
+        if completion.replaced
+        else ""
+    )
+    return AskResult(
+        receipt=(
+            f"enmaas ask FAILED\n"
+            f"  model     {model}{model_mark}  ({resolved} dialect)\n"
+            f"  output    {printable(str(path))}\n"
+            f"  error     {printable(error_msg)}{repaired}"
+        ),
+        path=path,
+        exit_code=ExitCode.ERROR,
+        model=model,
+        dialect=resolved,
+        completion=completion,
+        elapsed=elapsed,
+        error=error_msg,
+        usage=completion.usage,
+        error_kind=error_kind,
+    )
+
+
 async def send_ask(
     client: httpx.AsyncClient,
     settings: CallSettings,
@@ -98,11 +169,18 @@ async def send_ask(
     schema_name: str | None = None,
     model_defaulted: bool = False,
     checks: Checks = NO_CHECKS,
+    run_dir: Path | None = None,
+    keep_failed: bool = True,
 ) -> AskResult:
-    """Send one prompt, write the answer and report the result."""
+    """Send one prompt, write the answer and report the result.
+
+    `run_dir` lets a caller that sends the same prompt to several models
+    keep one directory for them. `keep_failed` set to False leaves an answer
+    that failed a check unwritten, for a caller that is about to try another
+    model: the output path must then hold only the answer that is reported.
+    """
     key = settings.key
-    prune_runs(run_root)
-    run_dir = create_run_dir(run_root)
+    run_dir = run_dir if run_dir is not None else _new_run_dir(run_root)
     path = output if output is not None else run_dir / "response.md"
 
     protect(path)
@@ -159,6 +237,7 @@ async def send_ask(
             # Usage() means the reply reported nothing, which is not a charge.
             usage=exc.usage if exc.usage != Usage() else None,
             error_kind=type(exc).__name__,
+            status=getattr(exc, "status", None),
         )
 
     # The gateway billed the request once the reply arrived. A failure from
@@ -171,38 +250,8 @@ async def send_ask(
                     validate_against_schema(completion.text, schema, key=key)
                 check_answer(completion.text, checks, stop=completion.stop, key=key)
             except ValidationError as exc:
-                elapsed = time.monotonic() - started
-                error_msg = error_text(str(exc), key, terminal=False)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                write_output(path, completion.text)
-                # The altered response is still written to disk above, so the
-                # repair has to be reported even on the failure path. Without
-                # this, the failed check would be the only thing mentioned while
-                # the saved file silently differs from what the model sent.
-                repaired = (
-                    f"\n  warning   {completion.replaced} character(s) could not be "
-                    f"encoded and became U+FFFD"
-                    if completion.replaced
-                    else ""
-                )
-                return AskResult(
-                    receipt=(
-                        f"enmaas ask FAILED\n"
-                        f"  model     {model}{model_mark}  ({resolved} dialect)\n"
-                        f"  output    {printable(str(path))}\n"
-                        f"  error     {printable(error_msg)}{repaired}"
-                    ),
-                    path=path,
-                    exit_code=ExitCode.ERROR,
-                    model=model,
-                    dialect=resolved,
-                    completion=completion,
-                    elapsed=elapsed,
-                    error=error_msg,
-                    usage=completion.usage,
-                    # The class name says which check failed. A schema
-                    # failure is ValidationError itself, as it always was.
-                    error_kind=type(exc).__name__,
+                return _failed_check(
+                    model, model_mark, resolved, path, started, completion, exc, key, keep_failed
                 )
 
         elapsed = time.monotonic() - started

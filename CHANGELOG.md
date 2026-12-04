@@ -11,14 +11,27 @@ and versions follow [Semantic Versioning](https://semver.org/).
   cheapest first. One role ships with the package: `review-code`, with one
   model. A `[routes.NAME]` table in the config replaces a shipped role or adds
   one. The new `enmaas routes` command prints the table in effect, as text or
-  with `--json`. It sends no request and needs no key. This release only reads
-  and reports the table: `ask` and `map` do not select a model from it yet.
+  with `--json`. It sends no request and needs no key.
+- `ask --role NAME`. The role's models are tried in order, inside the one
+  command, until an answer passes its checks. The next model is tried after a
+  failed check, an empty or cut-short answer, a reply with no usable answer, or
+  a request the gateway failed after its retries. The command stops at once
+  when the gateway refuses the key. A model that is not known to be free is
+  skipped unless `--allow-paid` is passed. The rolling budget is checked again
+  before each model after the first. The receipt and the `--json` object name
+  the role and every model tried. `--role` cannot be combined with `-m`. `map`
+  does not take `--role` yet.
+- An outcomes log, `routing.jsonl`, beside the usage ledger. Each model a role
+  sends a request to adds one row: the role, the model, its place in the
+  ladder, and `ok` or the name of the failure. The usage ledger keeps its
+  format, with one row per model.
 - Two answer checks on `ask` and `map`. `--max-answer-chars N` fails an answer
   of more than N characters. `--require-text TEXT` fails an answer that does not
   contain TEXT, matched literally, and can be repeated. A failed check is
   handled as a failed `--schema` check is: `ask` exits 1 and `map` marks the
   item failed. The usage ledger can record `AnswerTooLongError` and
-  `MissingTextError` as the `error_kind` of an `ask`.
+  `MissingTextError` as the `error_kind` of an `ask`, and under `--role` also
+  `TruncatedAnswerError` and `EmptyAnswerError`.
 
 ### Changed
 

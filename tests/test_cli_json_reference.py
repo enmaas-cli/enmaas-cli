@@ -181,3 +181,42 @@ def test_the_routes_table_matches_the_routes_list(
     rows = json.loads(capsys.readouterr().out)
     assert rows
     assert _documented("### The `routes` list") == _paths(rows)
+
+
+def test_the_role_table_matches_what_a_role_adds_to_the_ask_object(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A second rung answers, so the object holds a failed attempt and a passed one."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("ENMAAS_KEY", "sk-reference-key")
+    monkeypatch.setenv("ENMAAS_BASE_URL", "https://gw.example.test")
+    first = "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    config = tmp_path / "config.toml"
+    config.write_text(
+        f'[routes.verdict]\nladder = ["{first}", "{MODEL}"]\nrequire = ["anchor"]\n',
+        encoding="utf-8",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        text = "VERDICT: X" if json.loads(request.content)["model"] == MODEL else "no marker"
+        body = {
+            "choices": [{"finish_reason": "stop", "message": {"content": text}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+        }
+        return httpx.Response(200, json=body)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_client(transport=httpx.MockTransport(handler)),
+    )
+    argv = ["--config", str(config), "ask", "--role", "verdict", "-p", "hi", "--json"]
+    assert main([*argv, "--require-text", "VERDICT:"]) == 0
+    obj = json.loads(capsys.readouterr().out)
+    assert len(obj["attempts"]) == 2
+    documented = _documented("### The `ask` object") | _documented(
+        "### The `ask` object under `--role`"
+    )
+    assert documented == _paths(obj)
