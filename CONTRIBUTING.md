@@ -32,6 +32,25 @@ CI runs lint, format, strict type checking and the test suite on Python 3.11,
 3.12, 3.13 and 3.14, and runs the installer end to end in a throwaway home. The 3.11 job exists because that is the declared floor and the
 version a colleague on an older distribution is most likely to have.
 
+## Set up
+
+You need Python 3.11 or newer, `git`, and [ripgrep](https://github.com/BurntSushi/ripgrep)
+(`rg`). Then:
+
+```bash
+make setup
+```
+
+That makes `.venv` with the linter, the type checker and the test tools, using
+`uv` when you have it and the `venv` module otherwise. You do not need to
+activate it: every `make` target uses `.venv` when it is there.
+
+ripgrep is needed by one test. The output guard asks ripgrep which files a search
+would cover, and that test checks the answer. Without `rg` on your `PATH` the
+test is skipped and the run says why. CI installs ripgrep, so the case always
+runs there. Install it with `sudo apt install ripgrep`, `sudo dnf install
+ripgrep` or `brew install ripgrep`.
+
 ## Before you push
 
 ```bash
@@ -45,29 +64,38 @@ step, including a second run and `--uninstall`. Run it without redirecting outpu
 checks whose failure is hidden is worse than no chain, and that mistake has
 already been made once in this repository's history.
 
-A few tests write into the state directory of the person who runs them, which
-is `~/.local/state/enmaas/runs/` by default. Most leave only a lock file. When
-`XDG_STATE_HOME` is set in your environment, two of them add rows to the usage
-ledger there. To keep the tests out of your own files, point `HOME` and
-`XDG_STATE_HOME` at a scratch folder:
+`make check` runs the tests in a scratch home with a short temporary directory,
+and removes both afterwards. Two things follow that you would otherwise have to
+arrange yourself:
+
+- No test writes to your own enmaas state in `~/.local/state/enmaas/`.
+- The tests do not depend on the length of `TMPDIR`. Some compare an error line
+  that enmaas cuts to 200 characters and that holds a path under the temporary
+  directory, so a long `TMPDIR` makes them fail.
+
+If you run `pytest` yourself, arrange both:
 
 ```bash
-scratch="$(mktemp -d)"
-HOME="$scratch" XDG_STATE_HOME="$scratch/state" make check
+scratch="$(mktemp -d /tmp/enmaas-test.XXXXXX)"
+HOME="$scratch/home" XDG_STATE_HOME="$scratch/state" pytest --basetemp="$scratch/t"
 ```
 
-Some tests compare an error line that enmaas cuts to 200 characters. The line
-holds a path under the temporary directory, so these tests fail when `TMPDIR`
-is long. The number depends on the length: in one measurement 8 tests failed
-with a `TMPDIR` of 96 characters, and 17 failed with one of 117 characters. If
-that happens, give pytest a short base directory:
+## Working here with an AI assistant
 
-```bash
-pytest --basetemp="$(mktemp -d /tmp/enmaas.XXXXXX)"
-```
+If your assistant has the enmaas output guard installed, the guard is active in
+this checkout too. It denies a read of a protected answer file, and it finds
+protection records by the directory name `.enmaas-output`. Two rules keep the
+checkout workable:
 
-pytest removes the directory it is given before it uses it, so pass a new one
-as shown.
+- Never commit a directory named `.enmaas-output`. It protects the files beside
+  it in every clone, and the guard then denies every recursive search of the
+  repository. A fixture that needs protection records keeps them under another
+  name, and the test renames its copy. `tests/data/v0.7.1-map` is the example,
+  and `tests/test_checkout_is_searchable.py` fails if one is committed.
+- An answer file you make while trying the CLI protects itself where it lies. If
+  searches of the checkout start being denied, look for an untracked
+  `.enmaas-output` directory and remove it, or write your trial answers outside
+  the checkout.
 
 Installer settings edits live in `src/enmaas_cli/hostconfig.py`.
 `scripts/install_helper.py` loads it by path without importing the CLI package.

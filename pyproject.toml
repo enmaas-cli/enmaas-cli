@@ -45,6 +45,8 @@ packages = ["src/enmaas_cli"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# Stated, so pytest-asyncio does not print a deprecation warning on every run.
+asyncio_default_fixture_loop_scope = "function"
 markers = ["live: hits the real EnMaaS gateway (deselect with '-m \"not live\"')"]
 addopts = "-m 'not live'"
 

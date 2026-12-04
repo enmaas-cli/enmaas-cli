@@ -58,6 +58,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
   does not start with a prefix enmaas knows. Before, every call with such a
   model needed `--dialect`. The error for an unknown name now gives that fix,
   and is short enough that the 200 character cut does not take it.
+- The output guard no longer denies `rg --version`, `rg --help`,
+  `grep --version` or `grep --help`. Before, it read each as a search of the
+  current directory and denied it when a protected answer was there.
+- An assistant with the output guard can search a checkout of this repository
+  again. A test fixture was committed with its protection records under the
+  name the CLI writes, so the guard denied every recursive search of the
+  checkout. The records are now committed under another name.
+- `enmaas` with no command prints the whole help, with first steps, and still
+  exits 1. Before, it printed one line of usage. Every flag of every command
+  now has help text.
 - The installer no longer needs `uv` or `pipx`. On a machine with neither, it
   makes the command its own Python environment at
   `~/.local/share/enmaas/venv` and links `~/.local/bin/enmaas` to it, and

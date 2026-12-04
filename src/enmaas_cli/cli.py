@@ -248,22 +248,71 @@ def package_version() -> str:
         return "0+unknown"
 
 
+# Help text shared by `ask` and `map`.
+_HELP_MODEL = "the model to call. Default: default_model in the config file"
+_HELP_JSON = "print one JSON object on stdout in place of the receipt"
+_HELP_THINKING = (
+    "turn the model's reasoning on or off. Default: off for rits/* models, the model's "
+    "own default for any other"
+)
+_HELP_MAX_TOKENS = "the most output tokens one request may produce"
+_HELP_TIMEOUT = "give up on a request after this long. Default: timeout in the config file, or 280"
+_HELP_RETRIES = "retry a request the gateway failed this many times. Default: 3"
+_HELP_DIALECT = (
+    "the API shape to use. Default: from the model's name, or default_dialect in the config file"
+)
+_HELP_SCHEMA = "a JSON Schema file. An answer that does not conform fails"
+_HELP_SCHEMA_NAME = "the name sent with the schema. Default: StructuredOutput"
+
+_EPILOG = """\
+first steps:
+  enmaas models                    list the models your gateway has
+  echo "Say OK." | enmaas ask      one answer, written to a file
+  enmaas routes                    the roles, their models and how they have done
+
+Run `enmaas COMMAND --help` for a command's flags.
+Every flag and config key: https://github.com/enmaas-cli/enmaas-cli/blob/main/docs/reference.md
+"""
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = Parser(prog="enmaas")
+    parser = Parser(
+        prog="enmaas",
+        description="Send work to a model gateway. Answers go to files; a short receipt "
+        "is printed.",
+        epilog=_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("--version", action="version", version=f"enmaas {package_version()}")
-    parser.add_argument("--key-file", type=Path)
-    parser.add_argument("--config", type=Path)
-    sub = parser.add_subparsers(dest="command", required=True, parser_class=Parser)
+    parser.add_argument(
+        "--key-file",
+        type=Path,
+        help="read the gateway key from this file. Without it: $ENMAAS_KEY, then key_file "
+        "in the config file, then ~/.secrets/enmaas",
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="use this config file in place of ~/.config/enmaas/config.toml",
+    )
+    # Not required here: main prints the whole help when no command is given,
+    # which says more than "the following arguments are required".
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND", parser_class=Parser)
 
     models = sub.add_parser("models", help="list the gateway catalog")
-    models.add_argument("--dialect", choices=["anthropic", "openai", "both"], default="both")
-    models.add_argument("--json", action="store_true")
-    models.add_argument("--timeout", type=positive_float)
+    models.add_argument(
+        "--dialect",
+        choices=["anthropic", "openai", "both"],
+        default="both",
+        help="which catalog to ask. Default: both, merged",
+    )
+    models.add_argument("--json", action="store_true", help="print the list as JSON")
+    models.add_argument("--timeout", type=positive_float, metavar="SECONDS", help=_HELP_TIMEOUT)
 
     ask = sub.add_parser("ask", help="one-shot prompt, response written to a file")
     # One or the other: a role chooses the model.
     ask_model = ask.add_mutually_exclusive_group()
-    ask_model.add_argument("-m", "--model")
+    ask_model.add_argument("-m", "--model", help=_HELP_MODEL)
     ask_model.add_argument(
         "--role",
         metavar="NAME",
@@ -275,27 +324,52 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --role, also use a model that is not known to be free",
     )
-    ask.add_argument("-f", "--file", type=Path, action="append", default=[])
-    ask.add_argument("-p", "--prompt")
-    ask.add_argument("--prompt-file", type=Path)
-    ask.add_argument("--system")
-    ask.add_argument("-o", "--output", type=Path)
-    ask.add_argument("--stdout", action="store_true")
-    ask.add_argument("--json", action="store_true")
-    ask.add_argument("--thinking", choices=["on", "off"], default=None)
-    ask.add_argument("--save-thinking", action="store_true")
-    ask.add_argument("--max-tokens", type=positive_int)
-    ask.add_argument("--timeout", type=positive_float)
-    ask.add_argument("--retries", type=int, default=3)
-    ask.add_argument("--dialect", choices=["anthropic", "openai"])
-    ask.add_argument("--schema", type=Path)
-    ask.add_argument("--schema-name")
+    ask.add_argument(
+        "-f",
+        "--file",
+        type=Path,
+        action="append",
+        default=[],
+        help="attach this file to the prompt. Repeat the flag to attach several",
+    )
+    ask.add_argument(
+        "-p", "--prompt", help="the prompt. Without -p or --prompt-file, stdin is read"
+    )
+    ask.add_argument("--prompt-file", type=Path, metavar="PATH", help="read the prompt from a file")
+    ask.add_argument("--system", metavar="TEXT", help="a system message")
+    ask.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        metavar="PATH",
+        help="write the answer here. Default: a new directory under the state directory, "
+        "removed after 30 days",
+    )
+    ask.add_argument(
+        "--stdout",
+        action="store_true",
+        help="print the answer on stdout and the receipt on stderr. For a person at a "
+        "terminal: the output guard denies an assistant this flag",
+    )
+    ask.add_argument("--json", action="store_true", help=_HELP_JSON)
+    ask.add_argument("--thinking", choices=["on", "off"], default=None, help=_HELP_THINKING)
+    ask.add_argument(
+        "--save-thinking",
+        action="store_true",
+        help="save the model's reasoning to thinking.md beside the answer, when it sends any",
+    )
+    ask.add_argument("--max-tokens", type=positive_int, metavar="N", help=_HELP_MAX_TOKENS)
+    ask.add_argument("--timeout", type=positive_float, metavar="SECONDS", help=_HELP_TIMEOUT)
+    ask.add_argument("--retries", type=int, default=3, metavar="N", help=_HELP_RETRIES)
+    ask.add_argument("--dialect", choices=["anthropic", "openai"], help=_HELP_DIALECT)
+    ask.add_argument("--schema", type=Path, metavar="PATH", help=_HELP_SCHEMA)
+    ask.add_argument("--schema-name", metavar="NAME", help=_HELP_SCHEMA_NAME)
     _add_check_flags(ask)
 
     mp = sub.add_parser("map", help="fan out one call per JSONL item")
     # One or the other: a role chooses the models.
     mp_model = mp.add_mutually_exclusive_group()
-    mp_model.add_argument("-m", "--model", help="defaults to default_model from config")
+    mp_model.add_argument("-m", "--model", help=_HELP_MODEL)
     mp_model.add_argument(
         "--role",
         metavar="NAME",
@@ -307,10 +381,34 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="with --role, also use a model that is not known to be free",
     )
-    mp.add_argument("--items", type=Path, required=True)
-    mp.add_argument("--template", type=Path, required=True)
-    mp.add_argument("--outdir", type=Path, required=True)
-    mp.add_argument("--concurrency", type=positive_int)
+    mp.add_argument(
+        "--items",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="a JSONL file, one object per line, each with an id",
+    )
+    mp.add_argument(
+        "--template",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="the prompt, with {field} for each item field it uses. A line reading "
+        "===PER ITEM=== splits shared instructions from the per-item part",
+    )
+    mp.add_argument(
+        "--outdir",
+        type=Path,
+        required=True,
+        metavar="PATH",
+        help="where the answers go, one ID.md per item, with the index results.jsonl",
+    )
+    mp.add_argument(
+        "--concurrency",
+        type=positive_int,
+        metavar="N",
+        help="requests in flight at once. Default: concurrency in the config file, or 4",
+    )
     mp.add_argument(
         "--token-budget",
         type=positive_int,
@@ -321,9 +419,9 @@ def build_parser() -> argparse.ArgumentParser:
             "of a single request."
         ),
     )
-    mp.add_argument("--retries", type=int, default=3)
-    mp.add_argument("--timeout", type=positive_float)
-    mp.add_argument("--thinking", choices=["on", "off"], default=None)
+    mp.add_argument("--retries", type=int, default=3, metavar="N", help=_HELP_RETRIES)
+    mp.add_argument("--timeout", type=positive_float, metavar="SECONDS", help=_HELP_TIMEOUT)
+    mp.add_argument("--thinking", choices=["on", "off"], default=None, help=_HELP_THINKING)
     mp.add_argument(
         "--batch",
         type=positive_int,
@@ -333,19 +431,28 @@ def build_parser() -> argparse.ArgumentParser:
         "the ===PER ITEM=== marker and 1 otherwise. Cuts input sharply "
         "on bulk jobs because the shared preamble is sent once per batch.",
     )
-    mp.add_argument("--resume", action="store_true")
-    mp.add_argument("--json", action="store_true")
-    mp.add_argument("--dialect", choices=["anthropic", "openai"])
-    mp.add_argument("--max-tokens", type=positive_int)
-    mp.add_argument("--schema", type=Path)
-    mp.add_argument("--schema-name")
+    mp.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip the items the index in --outdir records as done, and send the rest",
+    )
+    mp.add_argument("--json", action="store_true", help=_HELP_JSON)
+    mp.add_argument("--dialect", choices=["anthropic", "openai"], help=_HELP_DIALECT)
+    mp.add_argument(
+        "--max-tokens",
+        type=positive_int,
+        metavar="N",
+        help=_HELP_MAX_TOKENS + ". In a batched run it is multiplied by the items in a request",
+    )
+    mp.add_argument("--schema", type=Path, metavar="PATH", help=_HELP_SCHEMA)
+    mp.add_argument("--schema-name", metavar="NAME", help=_HELP_SCHEMA_NAME)
     _add_check_flags(mp)
 
     rec = sub.add_parser(
         "record",
         help="record a run this CLI did not make, so it is counted too",
     )
-    rec.add_argument("--model", required=True)
+    rec.add_argument("--model", required=True, help="the model that did the work")
     rec.add_argument(
         # Explicit dest: argparse already uses "command" for the subcommand
         # name, and colliding would overwrite it with this value.
@@ -354,21 +461,36 @@ def build_parser() -> argparse.ArgumentParser:
         dest="command_name",
         help="what did the work, e.g. the calling tool's name",
     )
-    rec.add_argument("--input", type=nonnegative_int, required=True)
-    rec.add_argument("--output", type=nonnegative_int, required=True)
-    rec.add_argument("--cached", type=nonnegative_int)
-    rec.add_argument("--reasoning", type=nonnegative_int)
-    rec.add_argument("--elapsed", type=nonnegative_float, default=0.0)
-    rec.add_argument("--status", choices=["ok", "error"], default="ok")
+    rec.add_argument(
+        "--input", type=nonnegative_int, required=True, metavar="N", help="input tokens"
+    )
+    rec.add_argument(
+        "--output", type=nonnegative_int, required=True, metavar="N", help="output tokens"
+    )
+    rec.add_argument(
+        "--cached", type=nonnegative_int, metavar="N", help="input tokens read from a cache"
+    )
+    rec.add_argument("--reasoning", type=nonnegative_int, metavar="N", help="reasoning tokens")
+    rec.add_argument(
+        "--elapsed", type=nonnegative_float, default=0.0, metavar="SECONDS", help="how long it took"
+    )
+    rec.add_argument(
+        "--status", choices=["ok", "error"], default="ok", help="how the run ended. Default: ok"
+    )
     rec.add_argument("--error-kind", help="class name only, never a message")
-    rec.add_argument("--dialect", choices=["openai", "anthropic"], default="openai")
+    rec.add_argument(
+        "--dialect",
+        choices=["openai", "anthropic"],
+        default="openai",
+        help="the API shape the run used. Default: openai",
+    )
 
     usage = sub.add_parser("usage", help="show usage statistics")
-    usage.add_argument("--json", action="store_true")
+    usage.add_argument("--json", action="store_true", help="print the summary as JSON")
     usage.add_argument("--since", type=positive_int, metavar="DAYS", help="limit to last N days")
 
     routes = sub.add_parser("routes", help="show the routing table: each role and its models")
-    routes.add_argument("--json", action="store_true")
+    routes.add_argument("--json", action="store_true", help="print the table as JSON")
     routes.add_argument(
         "--since",
         type=positive_int,
@@ -377,11 +499,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     inspect = sub.add_parser("inspect", help="print a bounded prefix of one file")
-    inspect.add_argument("path", type=Path)
-    inspect.add_argument("--max-chars", type=inspect_chars, default=MAX_INSPECT_CHARS)
+    inspect.add_argument("path", type=Path, help="the file to show the start of")
+    inspect.add_argument(
+        "--max-chars",
+        type=inspect_chars,
+        default=MAX_INSPECT_CHARS,
+        metavar="N",
+        help=f"print at most N characters. Default and most: {MAX_INSPECT_CHARS:,}",
+    )
 
     allow = sub.add_parser("allow-read", help="allow a full read of one protected output")
-    allow.add_argument("path", type=Path)
+    allow.add_argument("path", type=Path, help="the protected answer file")
 
     return parser
 
@@ -843,7 +971,14 @@ def main(argv: list[str] | None = None, *, process: bool = False) -> int:
     it recorded, or returns its code with both signals ignored until it
     exits. In-process callers keep their own handlers.
     """
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        # A usage error, so it exits 1 the way any other does, before
+        # anything is touched. The whole help is more use to someone trying
+        # the command than one line of usage.
+        parser.print_help(sys.stderr)
+        parser.exit(int(ExitCode.ERROR))
     # Every command makes a state directory left open by an earlier version
     # private, also one that opens no file in it. A missing directory is not
     # created and nothing is printed. With no home directory there is no

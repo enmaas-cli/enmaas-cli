@@ -525,6 +525,14 @@ def test_a_second_signal_ends_a_process_blocked_on_the_ledger(cli: Cli, gateway:
     # The answer is written before the ledger, and nothing awaits in between,
     # so once it exists the child is on its way to the blocking ledger open.
     _wait_for(answer.exists, "the answer file", child)
+    # On its way is not there yet. A signal that lands before the open is
+    # handled as an ordinary stop and the child exits at once, which fails
+    # the wait below. Where the kernel says what a process waits on, wait
+    # until the child is in the open.
+    if Path(f"/proc/{child.pid}/wchan").exists():
+        _wait_for(_blocked_on_a_fifo(child), "the blocked ledger write", child)
+    else:
+        time.sleep(0.5)
     child.send_signal(signal.SIGTERM)
     with pytest.raises(subprocess.TimeoutExpired):
         child.wait(timeout=1)

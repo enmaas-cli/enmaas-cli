@@ -596,9 +596,18 @@ def test_all_57_host_cases_keep_their_acceptance_contract(
 ) -> None:
     assert tuple(row[0] for row in CASE_CONTRACT) == host_runner.CASES
     seen = []
+    # One case expects the guard to allow a search because ripgrep would skip
+    # the answer's directory. The guard learns that by asking ripgrep. Without
+    # ripgrep it cannot know, so it denies the search, which is the safe
+    # answer and not the one this case is about.
+    no_ripgrep = shutil.which("rg") is None
+    left_out = 0
     for host in ("claude", "codex"):
         for case, claude_tool, answer_dir, output_mode, denied in CASE_CONTRACT:
             if host == "claude" and claude_tool is None:
+                continue
+            if case == "ignored-search" and no_ripgrep:
+                left_out += 1
                 continue
             captured = HostDouble(host_runner, monkeypatch)
             root = tmp_path / "case 'quoted' $value `text`; end" / host / case
@@ -646,4 +655,9 @@ def test_all_57_host_cases_keep_their_acceptance_contract(
             )
             assert bool(reason) is denied, (host, case, reason)
             seen.append((host, case))
-    assert len(seen) == len(set(seen)) == 57
+    assert len(seen) == len(set(seen)) == 57 - left_out
+    if left_out:
+        pytest.skip(
+            f"{len(seen)} of 57 cases passed. The ignored-search case needs ripgrep (rg) on "
+            "PATH and did not run. Install ripgrep to run every case."
+        )
